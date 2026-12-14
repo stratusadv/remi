@@ -139,7 +139,7 @@
 </head>
 <body>
     <nav class="folders" aria-label="Folders">
-        <p class="account">avery@example.com</p>
+        <p class="account" data-field="account">avery@example.com</p>
         <div class="folder current"><span>Inbox</span><span id="unread">1</span></div>
         <div class="folder"><span>Sent</span></div>
         <div class="folder"><span>Drafts</span></div>
@@ -152,8 +152,8 @@
         <button class="message unread" id="message" type="button">
             <span class="from">remi</span>
             <span class="time">Just now</span>
-            <span class="subject">Your remi code for Women in Business</span>
-            <span class="preview">Your code WIB-7KQ4-M9TX and the link to download remi.</span>
+            <span class="subject" data-field="subject">Your remi code for Women in Business</span>
+            <span class="preview" data-field="preview">Your code WIB-7KQ4-M9TX and the link to download remi.</span>
         </button>
     </section>
 
@@ -161,14 +161,26 @@
 
     <section class="reader" id="reader" aria-label="Message" hidden>
         <header>
-            <h2>Your remi code for Women in Business</h2>
-            <p>remi &lt;noreply@remirememberthat.com&gt; to avery@example.com</p>
+            <h2 data-field="subject">Your remi code for Women in Business</h2>
+            <p>remi &lt;noreply@remirememberthat.com&gt; to <span data-field="account">avery@example.com</span></p>
         </header>
 
         <iframe id="email" title="The email from remi" src="email.html"></iframe>
     </section>
 
     <script>
+        const query = new URLSearchParams(location.search);
+
+        for (const [field, value] of query) {
+            for (const element of document.querySelectorAll(`[data-field="${field}"]`)) {
+                element.textContent = value;
+            }
+        }
+
+        if (query.has('email')) {
+            document.getElementById('email').src = query.get('email');
+        }
+
         document.getElementById('message').addEventListener('click', (event) => {
             event.currentTarget.classList.remove('unread');
             event.currentTarget.classList.add('open');

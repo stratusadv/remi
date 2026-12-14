@@ -27,17 +27,6 @@ mod stripe_tls;
 mod transcription;
 mod workspace;
 
-use account::{
-    account_action_report,
-    account_checkout_finish,
-    account_checkout_start,
-    account_code_get,
-    account_create,
-    account_get,
-    account_promo_redeem,
-    account_sign_in,
-    account_status,
-};
 use cancellation::task_cancel;
 use chrono::Local;
 use contract::Markdown;
@@ -536,6 +525,10 @@ fn invoke_handler(invoke: Invoke) -> bool {
         return desktop::invoke_handler()(invoke);
     }
 
+    if invoke.message.command().starts_with(account::COMMAND_PREFIX) {
+        return account::invoke_handler()(invoke);
+    }
+
     invoke_handler_general()(invoke)
 }
 
@@ -550,15 +543,6 @@ fn invoke_handler_general() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         recording_discard,
         recordings_directory_default,
         endpoints_list,
-        account_status,
-        account_get,
-        account_code_get,
-        account_create,
-        account_sign_in,
-        account_promo_redeem,
-        account_checkout_start,
-        account_checkout_finish,
-        account_action_report,
         notes_templates_list,
         notes_template_save,
         notes_template_delete,

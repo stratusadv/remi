@@ -8,9 +8,21 @@ import { assert } from '../../src/lib/assert'
 import { ipc } from '../../src/lib/ipc'
 import { ATTACH_TO, mount_auto_unmount } from './fixtures'
 import type { VueWrapper } from '@vue/test-utils'
+import type { Account } from '../../src/types'
 
 
 vi.mock('../../src/lib/ipc')
+
+const ACCOUNT = Object.freeze<Account>({
+    balance_seconds: 5400,
+    checkout_hours_max: 1000,
+    email: 'avery@example.com',
+    name: 'Avery',
+    payments: true,
+    price_currency: 'cad',
+    price_hour_cents: 100,
+    publishable_key: 'pk_test_51Hscribe',
+})
 
 const account = use_account()
 const pipeline = use_pipeline()
@@ -54,6 +66,7 @@ function tab_selected(wrapper: VueWrapper): string {
 
 beforeEach(() => {
     onTestFinished(() => {
+        account.account.value = null
         document.body.innerHTML = ''
     })
 
@@ -93,5 +106,21 @@ describe('SettingsManager', () => {
         expect(tab_labels(wrapper)).toEqual(['General'])
         expect(tab_selected(wrapper)).toBe('General')
         expect(pipeline.view_intent_take()).toBeNull()
+    })
+})
+
+describe('SettingsManager account', () => {
+    it('puts the Email section between Balance and Promo code for a signed-in copy', async () => {
+        account.status.value = { billing: true, signed_in: true }
+        account.account.value = { ...ACCOUNT }
+        vi.mocked(ipc.account_get).mockResolvedValue({ ...ACCOUNT })
+        pipeline.view_intent_open('settings_account')
+
+        const wrapper = await mount_settings()
+        const headings = wrapper.findAll('h3').map((heading) => heading.text())
+
+        expect(tab_selected(wrapper)).toBe('Account')
+        expect(headings).toEqual(['Balance', 'Email', 'Promo code', 'Sign-in code'])
+        expect(wrapper.text()).toContain('One-time codes go to avery@example.com.')
     })
 })

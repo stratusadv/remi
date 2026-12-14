@@ -419,3 +419,78 @@ describe('AppDialogHost as a modal', () => {
         expect(dialog_element()).not.toBeNull()
     })
 })
+
+describe('AppDialogHost action', () => {
+    it('shows the action as a button before OK that closes the dialog before it runs', async () => {
+        const host = host_mount()
+        const message = 'Your account is ready.\n\nA one-time code goes to avery@example.com.'
+        const open_during: boolean[] = []
+
+        const run = vi.fn<() => void>(() => {
+            open_during.push(dialog.current.value !== null)
+        })
+
+        const pending = dialog.message(message, { action: { label: 'Change email', run } })
+
+        await host.vm.$nextTick()
+
+        const shown = dialog_element()?.querySelector('.app-dialog-message')?.textContent
+        const buttons = dialog_element()?.querySelectorAll('.app-dialog-actions button')
+        const labels = Array.from(buttons ?? [], (button) => button.textContent.trim())
+        const action = buttons?.[0]
+
+        assert(action instanceof HTMLButtonElement)
+
+        action.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+
+        await expect(pending).resolves.toBeUndefined()
+
+        expect(shown).toBe(message)
+        expect(labels).toEqual(['Change email', 'OK'])
+        expect(action.type).toBe('button')
+        expect(run).toHaveBeenCalledTimes(1)
+        expect(open_during).toEqual([false])
+    })
+
+    it('shows only OK on a message that was given no action', async () => {
+        const host = host_mount()
+
+        void dialog.message('Saved.')
+        await host.vm.$nextTick()
+
+        const buttons = dialog_element()?.querySelectorAll('.app-dialog-actions button')
+        const labels = Array.from(buttons ?? [], (button) => button.textContent.trim())
+
+        expect(labels).toEqual(['OK'])
+        expect(dialog_element()?.querySelector('.app-dialog-message')?.textContent).toBe('Saved.')
+    })
+})
+
+describe('AppDialogHost Enter', () => {
+    it('leaves Enter on a focused button to the button, so Cancel never confirms', async () => {
+        const host = host_mount()
+        const pending = dialog.confirm('Discard the draft?')
+
+        await host.vm.$nextTick()
+
+        const cancel = dialog_element()?.querySelector('.btn-default')
+
+        assert(cancel instanceof HTMLButtonElement)
+
+        cancel.focus()
+
+        const enter = key_event('Enter', false)
+
+        cancel.dispatchEvent(enter)
+
+        const message_after_enter = dialog.current.value?.message
+
+        cancel.click()
+
+        const answer = await pending
+
+        expect(enter.defaultPrevented).toBe(false)
+        expect(message_after_enter).toBe('Discard the draft?')
+        expect(answer).toBe(false)
+    })
+})

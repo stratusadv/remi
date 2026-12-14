@@ -11,10 +11,16 @@ export interface DialogConfirmOptions {
     cancel_label?: string
 }
 
+export interface DialogAction {
+    label: string
+    run: () => void
+}
+
 export interface DialogMessageOptions {
     title?: string
     kind?: DialogKind
     ok_label?: string
+    action?: DialogAction
 }
 
 export interface DialogPromptOptions {
@@ -31,6 +37,7 @@ interface DialogFields {
     cancel_label: string | null
     danger: boolean
     input_shown: boolean
+    action: DialogAction | null
 }
 
 interface DialogState extends DialogFields {
@@ -42,7 +49,7 @@ const OK_LABEL_DEFAULT = 'OK'
 const TITLE_DEFAULT = 'remi'
 const current = ref<DialogState | null>(null)
 const input = ref('')
-const api = Object.freeze({ current, input, confirm, message, prompt, close })
+const api = Object.freeze({ current, input, confirm, message, prompt, close, action_run })
 
 
 export function use_dialog(): typeof api {
@@ -50,6 +57,20 @@ export function use_dialog(): typeof api {
     assert(current.value === null || current.value.id.length > 0)
 
     return api
+}
+
+function action_run(): void {
+    const state = current.value
+
+    assert(state !== null)
+    assert(state.action !== null)
+
+    const { run } = state.action
+
+    close(false)
+    run()
+
+    assert(current.value !== state)
 }
 
 function close(value: boolean): void {
@@ -81,6 +102,7 @@ async function confirm(text: string, options?: DialogConfirmOptions): Promise<bo
         cancel_label: options?.cancel_label ?? CANCEL_LABEL_DEFAULT,
         danger: kind === 'warning' || kind === 'error',
         input_shown: false,
+        action: null,
     })
 }
 
@@ -97,6 +119,7 @@ async function message(text: string, options?: DialogMessageOptions): Promise<vo
         cancel_label: null,
         danger: false,
         input_shown: false,
+        action: options?.action ?? null,
     })
 
     return shown.then(() => undefined)
@@ -122,6 +145,7 @@ async function prompt(
         cancel_label: CANCEL_LABEL_DEFAULT,
         danger: false,
         input_shown: true,
+        action: null,
     })
 
     return shown.then(prompt_answer)

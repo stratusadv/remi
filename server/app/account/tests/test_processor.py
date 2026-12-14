@@ -495,7 +495,7 @@ def test_code_issued_from_a_stale_copy_keeps_a_campaign_set_meanwhile() -> None:
 
     assert stale.campaign == CampaignChoices.GENERAL
     assert stored.campaign == CampaignChoices.WIB
-    assert stored.token_hash == hashlib.sha256(token.encode()).hexdigest()
+    assert stored.tokens.get().token_hash == hashlib.sha256(token.encode()).hexdigest()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -630,5 +630,5 @@ def test_promo_redeemed_from_a_stale_copy_keeps_a_code_issued_meanwhile() -> Non
     stored = Account.objects.get(pk=account.pk)
 
     assert redeemed.campaign == CampaignChoices.WIB
-    assert stored.token_hash == hashlib.sha256(token.encode()).hexdigest()
+    assert stored.tokens.get().token_hash == hashlib.sha256(token.encode()).hexdigest()
     assert stored.ledger_entries.balance_seconds() == 250 * SECONDS_PER_HOUR

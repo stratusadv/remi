@@ -24,6 +24,8 @@ HOURS_QUANTUM = Decimal('0.0001')
 JOB_ID_PATTERN = re.compile(r'[0-9a-f]{32}')
 METRIC_STATISTICS = ('acquisition', 'action')
 OFFER_HOURS_LISTED = (10, 50, 200)
+ONE_TIME_CODE_HOUR_COUNT_MAX = 5
+ONE_TIME_CODE_LIFETIME_SECONDS = 900
 PROMO_CODE_LENGTH_MAX = 64
 QUESTION_TOKENS_MAX = 1_000_000
 REFERENCE_TOPUP_PREFIX = 'topup:'
@@ -36,6 +38,11 @@ PLATFORM_QUALIFIERS = MappingProxyType({
     'macos': 'mac',
     'windows': 'windows',
 })
+
+
+class EmailChangeModel(NamedTuple):
+    created: datetime
+    email: str
 
 
 class Expected(NamedTuple):
@@ -66,14 +73,17 @@ class AccountModel:
     name: str
     region: str
     token: str | None
-    token_hash: str
+    token_hashes: set[str]
     charges: dict[str, int] = field(default_factory=dict)
     charges_asked: list[datetime] = field(default_factory=list)
     complimentary: bool = False
+    email_changes: dict[str, EmailChangeModel] = field(default_factory=dict)
     grants: dict[str, int] = field(default_factory=dict)
+    one_time_codes: dict[str, datetime] = field(default_factory=dict)
     promos: dict[str, int] = field(default_factory=dict)
     purchases: dict[str, int] = field(default_factory=dict)
     questions: list[QuestionModel] = field(default_factory=list)
+    tokens_other: list[str] = field(default_factory=list)
     tokens_retired: list[str] = field(default_factory=list)
 
     @property
@@ -84,6 +94,90 @@ class AccountModel:
         assert balance_seconds >= 0
 
         return balance_seconds
+
+    def email_change_add(self, *, code_hash: str, email: str, now: datetime) -> None:
+        assert code_hash not in self.email_changes
+        assert self.email_change_hour_count(now) < ONE_TIME_CODE_HOUR_COUNT_MAX
+        assert email == email.strip()
+
+        hour_start = now - timedelta(seconds=SECONDS_PER_HOUR)
+
+        self.email_changes = {
+            stored: change
+            for stored, change in self.email_changes.items()
+            if change.created >= hour_start
+        }
+
+        self.email_changes[code_hash] = EmailChangeModel(created=now, email=email)
+
+    def email_change_apply(self, email: str) -> None:
+        assert email == email.strip()
+        assert email.upper() != self.email.upper()
+
+        self.email = email
+        self.email_changes.clear()
+        self.one_time_codes.clear()
+
+    def email_change_expired(self, code_hash: str, now: datetime) -> bool:
+        assert code_hash in self.email_changes
+        assert now.tzinfo is not None
+
+        lifetime_start = now - timedelta(seconds=ONE_TIME_CODE_LIFETIME_SECONDS)
+        return self.email_changes[code_hash].created < lifetime_start
+
+    def email_change_find(self, *, code_hash: str, email: str) -> EmailChangeModel | None:
+        assert email == email.strip()
+        assert len(code_hash) == 64
+
+        change = self.email_changes.get(code_hash)
+
+        if change is None:
+            return None
+
+        if change.email.upper() != email.upper():
+            return None
+
+        return change
+
+    def email_change_hour_count(self, now: datetime) -> int:
+        assert now.tzinfo is not None
+        assert len(self.email_changes) <= ONE_TIME_CODE_HOUR_COUNT_MAX
+
+        hour_start = now - timedelta(seconds=SECONDS_PER_HOUR)
+        return sum(1 for change in self.email_changes.values() if change.created >= hour_start)
+
+    def email_change_rows(self) -> list[tuple[str, str]]:
+        assert all(len(code_hash) == 64 for code_hash in self.email_changes)
+
+        return [(code_hash, change.email) for code_hash, change in self.email_changes.items()]
+
+    def one_time_code_add(self, code_hash: str, now: datetime) -> None:
+        assert code_hash not in self.one_time_codes
+        assert self.one_time_code_hour_count(now) < ONE_TIME_CODE_HOUR_COUNT_MAX
+
+        hour_start = now - timedelta(seconds=SECONDS_PER_HOUR)
+
+        self.one_time_codes = {
+            stored: created
+            for stored, created in self.one_time_codes.items()
+            if created >= hour_start
+        }
+
+        self.one_time_codes[code_hash] = now
+
+    def one_time_code_expired(self, code_hash: str, now: datetime) -> bool:
+        assert code_hash in self.one_time_codes
+        assert now.tzinfo is not None
+
+        lifetime_start = now - timedelta(seconds=ONE_TIME_CODE_LIFETIME_SECONDS)
+        return self.one_time_codes[code_hash] < lifetime_start
+
+    def one_time_code_hour_count(self, now: datetime) -> int:
+        assert now.tzinfo is not None
+        assert len(self.one_time_codes) <= ONE_TIME_CODE_HOUR_COUNT_MAX
+
+        hour_start = now - timedelta(seconds=SECONDS_PER_HOUR)
+        return sum(1 for created in self.one_time_codes.values() if created >= hour_start)
 
 
 @dataclass
@@ -175,6 +269,20 @@ class WorldModel:
     metric_sums: dict[Metric, Decimal] = field(default_factory=dict)
     promos: dict[str, PromoModel] = field(default_factory=dict)
     sessions: dict[str, SessionModel] = field(default_factory=dict)
+
+    def account_by_email(self, email: str) -> AccountModel | None:
+        assert email == email.strip()
+        assert email != ''
+
+        matches = [
+            account
+            for account in self.accounts.values()
+            if account.email.upper() == email.upper()
+        ]
+
+        assert len(matches) <= 1
+
+        return matches[0] if matches else None
 
     def download_record(self, *, campaign: str, platform: str) -> None:
         assert campaign in CampaignChoices.values

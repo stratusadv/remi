@@ -17,6 +17,7 @@ const PLACEHOLDER_NAME = 'e.g. Meeting notes'
 const PLACEHOLDER_DESCRIPTION = 'One line on what this template is for'
 const DESCRIPTION_MEETING_NOTES = 'A summary, the decisions, and who does what next.'
 const DESCRIPTION_PROCEDURE = 'Best practices for company policy and procedures.'
+const DESCRIPTION_STANDUP = 'What each person did, what is next, and what is blocking them.'
 
 const PLACEHOLDER_AI = 'Describe the document, e.g. weekly team meeting: decisions, who does '
     + 'what by when, problems to watch'
@@ -151,6 +152,34 @@ test('the row menu edits the template', async ({ page }) => {
 
     await expect(page.getByPlaceholder(PLACEHOLDER_DESCRIPTION))
         .toHaveValue(DESCRIPTION_MEETING_NOTES)
+})
+
+test('the row menu duplicates a template and leaves the original as it was', async ({ page }) => {
+    await actions_watch(page)
+    await row_menu_pick(page, 'Stand-up digest', 'Duplicate')
+
+    await expect(page.getByPlaceholder(PLACEHOLDER_NAME)).toHaveValue('Stand-up digest copy')
+    await expect(page.getByPlaceholder(PLACEHOLDER_DESCRIPTION)).toHaveValue(DESCRIPTION_STANDUP)
+    await expect(editor(page).locator('h2')).toHaveText(['Done', 'Next', 'Blocked'])
+
+    await page.getByPlaceholder(PLACEHOLDER_NAME).fill('Weekly digest')
+    await editor(page).locator('h2').last().click()
+    await page.keyboard.press('End')
+    await page.keyboard.type(' this week')
+    await page.getByRole('button', { name: 'Save' }).click()
+
+    await expect(rows(page)).toHaveCount(4)
+    await expect(row(page, 'Weekly digest')).toContainText(DESCRIPTION_STANDUP)
+    await expect.poll(async () => actions_reported(page)).toEqual(['new-template'])
+
+    await row(page, 'Stand-up digest').locator('.list-row-main').click()
+
+    await expect(editor(page).locator('h2')).toHaveText(['Done', 'Next', 'Blocked'])
+
+    await page.getByRole('button', { name: 'Cancel' }).click()
+    await row(page, 'Weekly digest').locator('.list-row-main').click()
+
+    await expect(editor(page).locator('h2')).toHaveText(['Done', 'Next', 'Blocked this week'])
 })
 
 test('the row menu deletes a template after confirmation', async ({ page }) => {

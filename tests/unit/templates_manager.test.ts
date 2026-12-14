@@ -6,6 +6,7 @@ import { use_notes_templates } from '../../src/composables/use_notes_templates'
 import { use_pipeline } from '../../src/composables/use_pipeline'
 import { use_settings } from '../../src/composables/use_settings'
 import { assert } from '../../src/lib/assert'
+import { ipc } from '../../src/lib/ipc'
 import { ATTACH_TO, mount_auto_unmount } from './fixtures'
 import type { VueWrapper } from '@vue/test-utils'
 import type { NotesTemplate } from '../../src/types'
@@ -13,6 +14,8 @@ import type { NotesTemplate } from '../../src/types'
 
 vi.mock('../../src/lib/ipc')
 
+const BUTTON_CANCEL = '.actions-row .btn-default'
+const BUTTON_SAVE = '.actions-row .btn-primary'
 const NAME_INPUT = 'input[placeholder="e.g. Meeting notes"]'
 
 const STANDUP = Object.freeze<NotesTemplate>({
@@ -71,6 +74,14 @@ function name_shown(wrapper: VueWrapper): string | null {
     return input.exists() ? input.element.value : null
 }
 
+async function templates_listed(): Promise<NotesTemplate[]> {
+    const saved = vi.mocked(ipc.notes_template_save).mock.calls.map(([template]) => template)
+
+    assert(saved.every((template) => template.id !== STANDUP.id))
+
+    return Promise.resolve([{ ...STANDUP }, ...saved])
+}
+
 beforeEach(() => {
     onTestFinished(() => {
         context_menu.close()
@@ -78,6 +89,9 @@ beforeEach(() => {
         document.body.innerHTML = ''
     })
 
+    vi.resetAllMocks()
+    vi.mocked(ipc.notes_template_save).mockResolvedValue(undefined)
+    vi.mocked(ipc.notes_templates_list).mockImplementation(templates_listed)
     pipeline.pipeline_reset()
     templates_state.templates.value = [{ ...STANDUP }]
     default_set(null)
@@ -107,18 +121,59 @@ describe('TemplatesManager', () => {
 
         await wrapper.get('li').trigger('contextmenu')
 
-        expect(menu_ids()).toEqual(['default', 'edit', 'delete'])
+        expect(menu_ids()).toEqual(['default', 'edit', 'duplicate', 'delete'])
 
         context_menu.close()
         default_set(STANDUP.id)
         await flushPromises()
         await wrapper.get('li').trigger('contextmenu')
 
-        expect(menu_ids()).toEqual(['edit', 'delete'])
+        expect(menu_ids()).toEqual(['edit', 'duplicate', 'delete'])
 
         await context_menu.choose('edit')
         await flushPromises()
 
         expect(name_shown(wrapper)).toBe(STANDUP.name)
+    })
+})
+
+describe('TemplatesManager duplicate', () => {
+    it('opens a renamed copy from Duplicate and saves it beside the original', async () => {
+        const wrapper = await mount_templates()
+
+        await wrapper.get('li').trigger('contextmenu')
+        await context_menu.choose('duplicate')
+        await flushPromises()
+
+        expect(name_shown(wrapper)).toBe('Standup copy')
+
+        await wrapper.get(BUTTON_SAVE).trigger('click')
+        await flushPromises()
+
+        const saved = vi.mocked(ipc.notes_template_save).mock.calls.map(([template]) => template)
+        const [copy] = saved
+
+        assert(copy !== undefined)
+
+        expect(saved).toHaveLength(1)
+        expect(copy).toEqual({ ...STANDUP, id: copy.id, name: 'Standup copy' })
+        expect(copy.id).not.toBe(STANDUP.id)
+        expect(templates_state.templates.value).toEqual([STANDUP, copy])
+        expect(name_shown(wrapper)).toBeNull()
+        expect(wrapper.findAll('li')).toHaveLength(2)
+    })
+
+    it('saves nothing when a duplicate is canceled', async () => {
+        const wrapper = await mount_templates()
+
+        await wrapper.get('li').trigger('contextmenu')
+        await context_menu.choose('duplicate')
+        await flushPromises()
+        await wrapper.get(BUTTON_CANCEL).trigger('click')
+        await flushPromises()
+
+        expect(name_shown(wrapper)).toBeNull()
+        expect(ipc.notes_template_save).not.toHaveBeenCalled()
+        expect(templates_state.templates.value).toEqual([STANDUP])
     })
 })

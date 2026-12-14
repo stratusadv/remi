@@ -11,7 +11,9 @@ A first launch opens a welcome screen that creates your remi account. The accoun
 3. Enter a promo code if you have one. A code adds free hours to the account.
 4. Press *Get started*.
 
-A welcome message confirms the account and any promo code it applied. The balance shows in the sidebar. A transcription takes the length of its recording from the balance, rounded up to the second, and notes, rewrites, and questions take nothing.
+An email that looks mistyped, such as *avery@gmial.com*, gets a suggestion under it, and pressing the suggested address puts it in the box.
+
+A welcome message confirms the account and any promo code it applied, and it names the email that one-time codes go to. Press *Change* in the message if that email is wrong. The balance shows in the sidebar. A transcription takes the length of its recording from the balance, rounded up to the second, and notes, rewrites, and questions take nothing.
 
 ## Buy Hours
 
@@ -30,6 +32,22 @@ The *Promo code* box on the *Account* tab redeems a code later. Each code works 
 3. Paste the code and press *Sign in*.
 
 The code opens your account, so keep it private, like a password.
+
+Without a computer that is signed in, sign in with a one-time code sent to your email address:
+
+1. Press *Have a sign-in code?* on the welcome screen, then *Email me a one-time code*.
+2. Enter the email address of your account and press *Email me a code*.
+3. Enter the code from the email and press *Sign in*.
+
+A one-time code works once, within 15 minutes, and an email address gets at most 5 codes an hour. Signing in either way leaves your other computers signed in.
+
+## Change Your Email
+
+1. Open the *Account* tab of Settings.
+2. Enter the new address under *Email* and press *Send code*.
+3. Enter the code from the email sent to the new address and press *Change email*.
+
+The old address gets a notice of the change that does not name the new address. One-time codes go to the new address from then on, and your computers stay signed in. The code works once, within 15 minutes, and an account gets at most 5 of these codes an hour.
 
 ## What Leaves Your Computer
 

@@ -2,12 +2,14 @@ export type AudioPath = string
 export type ChatExchangeState = 'done' | 'failed' | 'stopped'
 export type ChatID = string
 export type CheckoutSessionID = string
+export type EmailAddress = string
 export type EndpointID = string
 export type EngineID = string
 export type EventCallback = (payload: unknown) => void
 export type Instruction = string
 export type JobID = string
 export type Markdown = string
+export type OneTimeCode = string
 export type PromoCode = string
 export type RecordID = string
 export type RegionCode = string

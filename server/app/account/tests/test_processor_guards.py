@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import random
 import re
 import uuid
@@ -333,12 +334,13 @@ def test_promo_redeem_refuses_a_blank_or_overlong_code_without_locking() -> None
 
 def test_token_issue_replaces_the_stored_digest_and_returns_the_new_token() -> None:
     account = create_test_account()
-    digest_before = account.token_hash
+    digests_before = list(account.tokens.values_list('token_hash', flat=True))
     token = account.services.processor.token_issue()
-    account.refresh_from_db()
+    digests_after = list(account.tokens.values_list('token_hash', flat=True))
 
-    assert account.token_hash != digest_before
-    assert account.token_hash == processor_service.token_hash(token)
+    assert len(digests_before) == 1
+    assert digests_after == [hashlib.sha256(token.encode()).hexdigest()]
+    assert digests_after != digests_before
 
 
 def test_complimentary_end_on_an_unsaved_account_is_a_programming_error() -> None:

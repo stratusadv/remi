@@ -172,7 +172,7 @@ def test_development_settings_debug_against_the_local_database_unless_told_other
     database = defaults['DATABASES']['default']
 
     assert defaults['DEBUG'] is True
-    assert (database['HOST'], database['NAME'], database['PORT']) == ('127.0.0.1', 'remi', '55432')
+    assert (database['HOST'], database['NAME'], database['PORT']) == ('127.0.0.1', 'remi', '15432')
     assert overridden['DATABASES']['default']['PORT'] == '5999'
     assert defaults['SECURE_SSL_REDIRECT'] is not True
 

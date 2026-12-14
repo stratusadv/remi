@@ -10,9 +10,19 @@ from types import SimpleNamespace
 
 from app.account import tokens
 from app.account.constants import ACCOUNT_TOKEN_HASH_LENGTH, ACCOUNT_TOKEN_LENGTH_MAX
-from app.account.tokens import token_generate, token_hash
+from app.account.tokens import (
+    one_time_code_format,
+    one_time_code_generate,
+    one_time_code_is_valid,
+    one_time_code_normalize,
+    token_generate,
+    token_hash,
+)
 
 
+CROCKFORD_CHARACTERS = frozenset('0123456789ABCDEFGHJKMNPQRSTVWXYZ')
+ONE_TIME_CODE_PATTERN = re.compile(r'[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){2}')
+ONE_TIME_CODE_SAMPLES = 500
 TOKEN_PATTERN = re.compile(r'[A-Za-z0-9_-]{43}')
 TOKEN_SAMPLES = 200
 
@@ -85,3 +95,84 @@ def test_token_digest_of_the_wrong_length_is_a_programming_error(
 
     with pytest.raises(RuntimeError, match='a token hash has 6 characters'):
         token_hash('avery')
+
+
+def test_one_time_codes_are_distinct_three_group_crockford_codes_using_every_character() -> None:
+    generated = [one_time_code_generate() for _ in range(ONE_TIME_CODE_SAMPLES)]
+    characters = {character for code in generated for character in code}
+
+    for code in generated:
+        formatted = one_time_code_format(code)
+
+        assert ONE_TIME_CODE_PATTERN.fullmatch(formatted) is not None, formatted
+        assert formatted.replace('-', '') == code
+        assert one_time_code_is_valid(code)
+
+    assert len(set(generated)) == ONE_TIME_CODE_SAMPLES
+    assert characters == CROCKFORD_CHARACTERS
+
+
+def test_one_time_code_comes_back_from_each_way_a_person_retypes_it() -> None:
+    for _ in range(ONE_TIME_CODE_SAMPLES):
+        code = one_time_code_generate()
+        formatted = one_time_code_format(code)
+
+        retyped = (
+            formatted,
+            formatted.lower(),
+            code,
+            formatted.replace('-', ' '),
+            f'  {formatted}\n',
+            formatted.replace('1', 'I').replace('0', 'O'),
+            formatted.replace('1', 'l').replace('0', 'o').lower(),
+            ' - '.join(formatted.split('-')),
+        )
+
+        for typed in retyped:
+            assert one_time_code_normalize(typed) == code, typed
+
+
+def test_one_time_code_validity_refuses_a_wrong_length_or_a_character_off_the_alphabet() -> None:
+    code = one_time_code_generate()
+
+    refused = (
+        '',
+        code[:-1],
+        code + code[0],
+        code[:-1] + 'U',
+        code[:-1] + 'I',
+        code[:-1] + 'L',
+        code[:-1] + 'O',
+        code.lower() if code.lower() != code else code[:-1] + 'a',
+        one_time_code_format(code),
+    )
+
+    assert one_time_code_is_valid(code)
+
+    for candidate in refused:
+        assert not one_time_code_is_valid(candidate), candidate
+
+        with pytest.raises(ValueError, match='only a valid one-time code is formatted'):
+            one_time_code_format(candidate)
+
+    with pytest.raises(ValueError, match='checked once its whitespace is removed'):
+        one_time_code_is_valid(f' {code}\n')
+
+
+def test_one_time_code_normalize_takes_sixty_four_characters_and_refuses_more() -> None:
+    longest = ' ' * 52 + 'ABCD-EFGH-JK'
+
+    assert len(longest) == 64
+    assert one_time_code_normalize(longest) == 'ABCDEFGHJK'
+
+    with pytest.raises(ValueError, match='code must be at most 64 characters: 65'):
+        one_time_code_normalize(' ' + longest)
+
+
+def test_one_time_code_generator_drawing_outside_the_alphabet_is_a_programming_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(secrets, 'choice', lambda _: 'U')
+
+    with pytest.raises(RuntimeError, match='a generated one-time code has 12 characters outside'):
+        one_time_code_generate()

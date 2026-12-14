@@ -7,6 +7,8 @@ import pytest
 from functools import partialmethod
 from typing_extensions import TYPE_CHECKING
 
+from django.db import IntegrityError
+
 from app.account.constants import ACCOUNT_EMAIL_LENGTH_MAX
 from app.account.models import Account
 from app.account.services import factory_service
@@ -43,6 +45,13 @@ def _save_reported_as_update(
     assert saved.pk is not None
 
     return saved, False
+
+
+def _save_refused_by_a_constraint(service: AccountFactoryService) -> tuple[Model, bool]:
+    assert service.model_obj_is_new
+
+    message = 'simulated constraint failure'
+    raise IntegrityError(message)
 
 
 def test_account_create_trims_the_name_and_email_it_stores(client: Client) -> None:
@@ -106,13 +115,13 @@ def test_email_validation_takes_the_longest_address_and_refuses_one_character_mo
     assert len(longest) == ACCOUNT_EMAIL_LENGTH_MAX
     assert len(overlong) == ACCOUNT_EMAIL_LENGTH_MAX + 1
 
-    factory_service._email_validate(longest)
+    factory_service.account_email_validate(longest)
 
     with pytest.raises(RequestInvalidError, match=re.escape(message)):
-        factory_service._email_validate(overlong)
+        factory_service.account_email_validate(overlong)
 
     with pytest.raises(RequestInvalidError, match=re.escape('Enter a valid email address.')):
-        factory_service._email_validate('avery@')
+        factory_service.account_email_validate('avery@')
 
 
 def test_account_factory_bound_to_a_saved_account_refuses_to_create_another() -> None:
@@ -157,6 +166,39 @@ def test_account_create_refuses_a_promo_over_the_limit_before_touching_the_datab
             email='avery@example.com',
             name='Avery',
             promo_code='P' * (PROMO_CODE_LENGTH_MAX + 1),
+            region='CA-AB',
+        )
+
+    assert Account.objects.count() == 0
+
+
+def test_account_create_refuses_an_email_taken_in_any_case_before_writing() -> None:
+    create_test_account(email='avery@example.com')
+
+    message = 'An account already uses this email. Sign in with a one-time code sent to it.'
+
+    for email in ('avery@example.com', '  AVERY@Example.COM '):
+        with pytest.raises(RequestInvalidError, match=re.escape(message)):
+            Account.services.factory.create(
+                email=email,
+                name='Avery',
+                promo_code='',
+                region='CA-AB',
+            )
+
+    assert list(Account.objects.values_list('email', flat=True)) == ['avery@example.com']
+
+
+def test_account_create_passes_on_an_integrity_error_that_is_not_about_the_email(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(AccountFactoryService, 'save_model_obj', _save_refused_by_a_constraint)
+
+    with pytest.raises(IntegrityError, match='simulated constraint failure'):
+        Account.services.factory.create(
+            email='avery@example.com',
+            name='Avery',
+            promo_code='',
             region='CA-AB',
         )
 

@@ -11,6 +11,8 @@ import type {
     CheckoutFinished,
     CheckoutSessionID,
     CheckoutStarted,
+    EmailAddress,
+    OneTimeCode,
     PromoCode,
     SignInCode,
 } from '../types'
@@ -46,9 +48,13 @@ const api = Object.freeze({
     checkout_start,
     code_copy,
     create,
+    email_change,
+    email_change_finish,
     promo_redeem,
     refresh,
     sign_in,
+    sign_in_email,
+    sign_in_email_finish,
     status_load,
 })
 
@@ -198,6 +204,21 @@ async function create(sign_up: AccountSignUp): Promise<void> {
     return ipc.account_create(sign_up).then(account_loaded)
 }
 
+async function email_change(email: EmailAddress): Promise<void> {
+    assert(status.value.signed_in)
+    assert(email.trim().length > 0)
+
+    return ipc.account_email_change(email.trim())
+}
+
+async function email_change_finish(email: EmailAddress, code: OneTimeCode): Promise<void> {
+    assert(status.value.signed_in)
+    assert(email.trim().length > 0)
+    assert(code.trim().length > 0)
+
+    return ipc.account_email_change_finish(email.trim(), code.trim()).then(account_loaded)
+}
+
 function error_record(error: unknown): void {
     const message = error_shown(error)
 
@@ -229,6 +250,21 @@ async function sign_in(code: SignInCode): Promise<void> {
     assert(code.trim().length > 0)
 
     return ipc.account_sign_in(code.trim()).then(account_loaded)
+}
+
+async function sign_in_email(email: EmailAddress): Promise<void> {
+    assert(status.value.billing)
+    assert(email.trim().length > 0)
+
+    return ipc.account_sign_in_email(email.trim())
+}
+
+async function sign_in_email_finish(email: EmailAddress, code: OneTimeCode): Promise<void> {
+    assert(status.value.billing)
+    assert(email.trim().length > 0)
+    assert(code.trim().length > 0)
+
+    return ipc.account_sign_in_email_finish(email.trim(), code.trim()).then(account_loaded)
 }
 
 async function status_load(): Promise<void> {

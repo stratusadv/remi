@@ -24,6 +24,7 @@ parameter-exempt-types = [
     "ClipStart",
     "DateTime<Local>",
     "DjangoCaptureOnCommitCallbacks",
+    "EmailAddress",
     "EndpointID",
     "EngineID",
     "EnvironmentVariable",
@@ -43,6 +44,7 @@ parameter-exempt-types = [
     "NaiveDate",
     "NonZeroU32",
     "NotesTemplate",
+    "OneTimeCode",
     "Option<&AtomicBool>",
     "Option<&JobMeta>",
     "Option<&TranscribeProgress>",
@@ -114,6 +116,7 @@ select = ["ALL"]
 "server/app/account/ledger/*.py" = ["TS004"]
 "server/app/account/payment/*.py" = ["TS004"]
 "server/app/account/question/*.py" = ["TS004"]
+"server/app/account/sign_in/*.py" = ["TS004"]
 "server/app/account/transcription/*.py" = ["TS004"]
 "server/app/api/auth.py" = ["TS037"]
 "server/app/api/v1/**" = ["TS004"]

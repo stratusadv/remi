@@ -23,10 +23,12 @@ use serde::{Deserialize, Serialize};
 use std::ops::Deref;
 
 text_wrapper!(CheckoutSessionID);
+text_wrapper!(EmailAddress);
 text_wrapper!(EndpointID);
 text_wrapper!(EngineID);
 text_wrapper!(Instruction);
 text_wrapper!(Markdown);
+text_wrapper!(OneTimeCode);
 text_wrapper!(PromoCode);
 text_wrapper!(RecordID);
 text_wrapper!(SearchQuery);

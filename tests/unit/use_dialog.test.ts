@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { use_dialog } from '../../src/composables/use_dialog'
 
 
@@ -153,5 +153,60 @@ describe('use_dialog prompt', () => {
         expect(dialog.current.value?.input_shown).toBe(false)
 
         dialog.close(false)
+    })
+})
+
+describe('use_dialog action', () => {
+    it('keeps the action a message was given and gives every other dialog none', () => {
+        const action = { label: 'Change email', run: vi.fn<() => void>() }
+
+        void dialog.message('Saved.', { action })
+
+        expect(dialog.current.value?.action?.run).toBe(action.run)
+        expect(dialog.current.value?.action?.label).toBe('Change email')
+
+        void dialog.message('Saved.')
+
+        expect(dialog.current.value?.action).toBeNull()
+
+        void dialog.confirm('Delete this?')
+
+        expect(dialog.current.value?.action).toBeNull()
+
+        void dialog.prompt('Folder name', 'Acme')
+
+        expect(dialog.current.value?.action).toBeNull()
+    })
+
+    it('closes the message before it runs the action, and runs it once', async () => {
+        const open_during: boolean[] = []
+
+        const run = vi.fn<() => void>(() => {
+            open_during.push(dialog.current.value !== null)
+        })
+
+        const pending = dialog.message('Saved.', { action: { label: 'Change email', run } })
+
+        dialog.action_run()
+
+        await expect(pending).resolves.toBeUndefined()
+
+        expect(run).toHaveBeenCalledTimes(1)
+        expect(open_during).toEqual([false])
+        expect(dialog.current.value).toBeNull()
+    })
+
+    it('refuses to run an action while no dialog with one is open', () => {
+        expect(() => {
+            dialog.action_run()
+        }).toThrow('an assertion failed')
+
+        void dialog.confirm('Delete this?')
+
+        expect(() => {
+            dialog.action_run()
+        }).toThrow('an assertion failed')
+
+        expect(dialog.current.value?.message).toBe('Delete this?')
     })
 })

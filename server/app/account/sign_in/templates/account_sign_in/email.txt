@@ -1,0 +1,10 @@
+{% autoescape off %}Your remi one-time code:
+
+    {{ code }}
+
+Enter it on the remi sign-in screen within {{ minutes }} minutes. It works once.
+
+If you did not ask for this code, you can ignore this email. Nobody can sign in to your account without it.
+
+remi is made by Stratus Advanced Technologies: https://stratusadv.com
+This email was sent because someone asked to sign in to the remi account that uses this address.{% endautoescape %}

@@ -18,6 +18,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 
 from app.core.exceptions import EmailUnavailableError
+from app.core.mail import MAIL_FAILED_MESSAGE, MAIL_UNCONFIGURED_MESSAGE, mail_configured
 from app.funnel.choices import CampaignChoices
 from app.funnel.constants import FUNNEL_PAGE_URL_GENERAL_DOWNLOAD, FUNNEL_PAGE_URL_WIB_DOWNLOAD
 from app.funnel.promo import funnel_promo_issue
@@ -28,11 +29,9 @@ FUNNEL_EMAIL_ADDRESS_WINDOW_SECONDS = 3_600
 FUNNEL_EMAIL_DAY_COUNT_MAX = 2_000
 FUNNEL_EMAIL_DAY_FULL_MESSAGE = 'The server has sent all the email it sends in a day.'
 FUNNEL_EMAIL_DAY_KEY_SECONDS = 172_800
-FUNNEL_EMAIL_FAILED_MESSAGE = 'The email did not send. Try again in a minute.'
 FUNNEL_EMAIL_SOURCE = 'email'
 FUNNEL_EMAIL_TEMPLATE_HTML = 'funnel/email.html'
 FUNNEL_EMAIL_TEMPLATE_TEXT = 'funnel/email.txt'
-FUNNEL_EMAIL_UNCONFIGURED_MESSAGE = 'The server is not set up to send email.'
 logger = logging.getLogger(__name__)
 
 
@@ -136,16 +135,6 @@ def funnel_email_build(
     return email
 
 
-def funnel_email_configured() -> bool:
-    api_key = settings.SENDGRID_API_KEY
-
-    if not isinstance(api_key, str):
-        message = f'SENDGRID_API_KEY must be a str: {type(api_key).__name__}'
-        raise TypeError(message)
-
-    return api_key != ''
-
-
 def funnel_email_day_count_next() -> int:
     day_key = f'funnel-email-day:{timezone.localdate().isoformat()}'
 
@@ -178,7 +167,7 @@ def funnel_email_deliver(
         cache.delete(address_key)
         logger.exception('SendGrid did not confirm the %s email', campaign)
 
-        raise EmailUnavailableError(FUNNEL_EMAIL_FAILED_MESSAGE) from None
+        raise EmailUnavailableError(MAIL_FAILED_MESSAGE) from None
 
 
 def funnel_email_send(
@@ -204,8 +193,8 @@ def funnel_email_send(
         message = 'name_last must arrive stripped'
         raise ValueError(message)
 
-    if not funnel_email_configured():
-        raise EmailUnavailableError(FUNNEL_EMAIL_UNCONFIGURED_MESSAGE)
+    if not mail_configured():
+        raise EmailUnavailableError(MAIL_UNCONFIGURED_MESSAGE)
 
     email = funnel_email_build(
         address=address,

@@ -215,11 +215,6 @@ def portal_environment_ensure(
         message = f'portal_directory must hold a uv.lock: {portal_directory}'
         raise ValueError(message)
 
-    python = environment_directory / 'bin' / 'python'
-
-    if python.exists():
-        return python
-
     command = [
         'uv',
         'sync',
@@ -232,6 +227,12 @@ def portal_environment_ensure(
 
     environment = environment_clean({'UV_PROJECT_ENVIRONMENT': str(environment_directory)})
     _command_run(command, cwd=SERVER_DIRECTORY, environment=environment, log_path=log_path)
+
+    python = environment_directory / 'bin' / 'python'
+
+    if not python.is_file():
+        message = f'uv sync left no python in {environment_directory}'
+        raise RuntimeError(message)
 
     return python
 
@@ -433,7 +434,7 @@ def _database_statements(name: str, *, create: bool) -> None:
         dbname='remi',
         host='127.0.0.1',
         password=REMI_DATABASE_ADMIN,
-        port=55432,
+        port=15432,
         user=REMI_DATABASE_ADMIN,
         autocommit=True,
     )

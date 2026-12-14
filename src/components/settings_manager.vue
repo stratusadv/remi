@@ -11,6 +11,7 @@ import { assert } from '../lib/assert'
 import { error_dialog_show, error_shown } from '../lib/errors'
 import { ipc } from '../lib/ipc'
 import ClearableInput from './clearable_input.vue'
+import EmailChangeForm from './email_change_form.vue'
 import InfoHint from './info_hint.vue'
 import NoticeBanner from './notice_banner.vue'
 import RemiMark from './remi_mark.vue'
@@ -495,7 +496,9 @@ async function update_action(): Promise<void> {
                 </div>
             </div>
 
-            <div>
+            <EmailChangeForm />
+
+            <div class="mb-4">
                 <h3 class="mb-3 flex items-center">
                     Promo code
                     <InfoHint :text="HINT_PROMO" />
@@ -515,14 +518,18 @@ async function update_action(): Promise<void> {
                             class="btn-default"
                             :disabled="promo_busy || promo_input.trim() === '' || account === null"
                         >
-                            {{ promo_busy ? 'Redeeming…' : 'Redeem' }}
+                            <span
+                                class="btn-label-swap"
+                                :data-swapped="promo_busy ? 'true' : 'false'"
+                            >
+                                <span>Redeem</span>
+                                <span>Redeeming…</span>
+                            </span>
                         </button>
                     </div>
                 </form>
-                <p v-if="promo_notice !== null" class="meta mt-2">{{ promo_notice }}</p>
-                <p v-if="promo_problem !== null" class="meta mt-2" role="alert">
-                    {{ promo_problem }}
-                </p>
+                <p v-if="promo_problem === null" class="field-line">{{ promo_notice }}</p>
+                <p v-else class="field-line" role="alert">{{ promo_problem }}</p>
             </div>
 
             <div>
@@ -536,7 +543,13 @@ async function update_action(): Promise<void> {
                     </p>
                     <div class="actions-row">
                         <button type="button" class="btn-default" @click="account_code_copy">
-                            {{ code_copied ? 'Copied' : 'Copy sign-in code' }}
+                            <span
+                                class="btn-label-swap"
+                                :data-swapped="code_copied ? 'true' : 'false'"
+                            >
+                                <span>Copy sign-in code</span>
+                                <span>Copied</span>
+                            </span>
                         </button>
                     </div>
                 </div>

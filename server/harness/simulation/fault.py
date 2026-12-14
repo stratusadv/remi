@@ -42,6 +42,7 @@ def _rate_validate(name: str, rate: float) -> None:
 
 @dataclass
 class DatabaseFaultTally:
+    atomic_entered: bool = False
     count: int = 0
 
 
@@ -72,8 +73,18 @@ class DatabaseFaultWrapper:
             message = f'context must carry the connection: {sorted(context)}'
             raise ValueError(message)
 
+        in_atomic_block = context['connection'].in_atomic_block
+
+        if in_atomic_block:
+            self.tally.atomic_entered = True
+
         try:
             self.faults.database_statement_roll(self.rng)
+
+            after_transaction = self.tally.atomic_entered and not in_atomic_block
+
+            if after_transaction:
+                self.faults.database_after_transaction_roll(self.rng)
         except SimulationDatabaseFaultError:
             self.tally.count += 1
 
@@ -97,6 +108,7 @@ class DatabaseFaultWrapper:
 
 @dataclass(frozen=True)
 class Faults:
+    database_after_transaction_rate: float = 0.0
     database_rate: float = 0.0
     network_rate: float = 0.0
     sendgrid_rate: float = 0.0
@@ -104,6 +116,7 @@ class Faults:
 
     def __post_init__(self) -> None:
         rates = {
+            'database_after_transaction_rate': self.database_after_transaction_rate,
             'database_rate': self.database_rate,
             'network_rate': self.network_rate,
             'sendgrid_rate': self.sendgrid_rate,
@@ -116,6 +129,18 @@ class Faults:
         if not any(rates.values()):
             message = 'faults need at least one rate above zero'
             raise SimulationBoundsError(message)
+
+    @property
+    def database_enabled(self) -> bool:
+        return self.database_rate > 0.0 or self.database_after_transaction_rate > 0.0
+
+    def database_after_transaction_roll(self, rng: random.Random) -> None:
+        if not isinstance(rng, random.Random):
+            message = f'rng must be a random.Random: {type(rng).__name__}'
+            raise TypeError(message)
+
+        if _roll(rng, self.database_after_transaction_rate):
+            raise SimulationDatabaseFaultError(DATABASE_FAULT_MESSAGE)
 
     def database_statement_roll(self, rng: random.Random) -> None:
         if not isinstance(rng, random.Random):

@@ -28,7 +28,8 @@ from app.account.constants import (
 from app.account.ledger.models import AccountLedgerEntry
 from app.account.question.models import AccountQuestion
 from app.account.question.pace import AskUsage, ask_limits, ask_pace
-from app.account.tokens import token_generate, token_hash
+from app.account.sign_in.models import AccountToken
+from app.account.tokens import token_generate
 from app.account.transcription.models import AccountTranscriptionChunk
 from app.core.exceptions import (
     AskInactiveError,
@@ -431,8 +432,9 @@ class AccountProcessorService(BaseDjangoModelService['Account']):
 
         with transaction.atomic():
             account = self._account_locked()
-            account.token_hash = token_hash(token)
-            account.services.save_model_obj()
+
+            account.tokens.all().delete()
+            AccountToken.services.factory.create(account=account, token=token)
 
         return token
 

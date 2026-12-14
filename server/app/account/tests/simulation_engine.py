@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import itertools
 import random
+import re
 import time
 
 import stripe
@@ -25,9 +26,11 @@ from app.account.ledger.models import AccountLedgerEntry
 from app.account.models import Account
 from app.account.payment.models import AccountPayment
 from app.account.question.models import AccountQuestion
+from app.account.sign_in.models import AccountEmailChange, AccountOneTimeCode, AccountToken
 from app.account.tests.simulation_model import (
     CHECKOUT_HOURS_MAX,
     JOB_ID_PATTERN,
+    ONE_TIME_CODE_HOUR_COUNT_MAX,
     PROMO_CODE_LENGTH_MAX,
     AccountModel,
     EmailModel,
@@ -47,10 +50,14 @@ from harness.api import (
     ACCOUNT_CHARGE_PATH,
     ACCOUNT_CHECKOUT_FINISH_PATH,
     ACCOUNT_CHECKOUT_PATH,
+    ACCOUNT_EMAIL_CHANGE_FINISH_PATH,
+    ACCOUNT_EMAIL_CHANGE_PATH,
     ACCOUNT_PATH,
     ACCOUNT_PROMO_PATH,
     ACCOUNT_QUESTION_FINISH_PATH,
     ACCOUNT_QUESTION_PATH,
+    ACCOUNT_SIGN_IN_FINISH_PATH,
+    ACCOUNT_SIGN_IN_PATH,
     BEACON_CONTENT_TYPE,
     FUNNEL_CLICK_PATH,
     FUNNEL_DOWNLOAD_PATH,
@@ -88,6 +95,7 @@ if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
 
     from harness.metric import MetricExecutorFake
+    from harness.sendgrid import SendgridRequest
     from harness.simulation.fault import Faults
     from harness.simulation.run import Run
 
@@ -95,13 +103,21 @@ if TYPE_CHECKING:
     Response = _MonkeyPatchedWSGIResponse
 
 
+ACCOUNT_EMAIL_UNKNOWN_MESSAGE = 'No remi account uses this email.'
 CAMPAIGNS_DECLARED = ('general', 'wib')
 CAMPAIGN_UNDECLARED = 'gala'
 CHARGE_SECONDS_CHOICES = (1, 59, 60, 61, 599, 600, 3599, 3600, 3601, 7200, 21_600)
 CHARGE_SECONDS_INVALID = (0, -1, 21_601)
 CHECKOUT_HOURS_INVALID = (0, CHECKOUT_HOURS_MAX + 1)
 CHECKOUT_HOURS_VALID = (1, 7, 50, CHECKOUT_HOURS_MAX)
-EMAIL_DAY_COUNT_MAX = 6
+EMAIL_CHANGE_CURRENT_MESSAGE = 'This account already uses that email.'
+EMAIL_CHANGE_SUBJECT = 'Confirm your new remi email'
+EMAIL_CHANGE_TAKEN_MESSAGE = 'Another account already uses this email.'
+EMAIL_CHANGED_SUBJECT = 'Your remi email was changed'
+EMAIL_DAY_COUNT_MAX = 5
+EMAIL_FAILED_MESSAGE = 'The email did not send. Try again in a minute.'
+EMAIL_TAKEN_MESSAGE = 'An account already uses this email. Sign in with a one-time code sent to it.'
+EMAILS_CHANGE_ONLY = ('casey@example.com', 'jordan@example.com', 'taylor@example.com')
 EMAILS_INVALID = ('not-an-email', 'avery@', '   ', 'a' * 250 + '@example.com')
 EVENT_ASYNC_SUCCEEDED = 'checkout.session.async_payment_succeeded'
 EVENT_COMPLETED = 'checkout.session.completed'
@@ -112,6 +128,11 @@ JOB_IDS_INVALID = ('short', '86DFB1D3B0140ECF2FD59075421F1CB5')
 NAME_LENGTH_MAX = 200
 NAMES_INVALID = ('', '   ', 'x' * 201)
 NAMES_VALID = ('Avery', '  Morgan Lee ', 'R')
+ONE_TIME_CODE_EXPIRED_MESSAGE = 'That one-time code expired. Email yourself a new one.'
+ONE_TIME_CODE_INVALID_MESSAGE = 'That one-time code is not valid.'
+ONE_TIME_CODE_PATTERN = re.compile(r'[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){2}')
+ONE_TIME_CODE_STATUSES_MADE = (204, 503)
+ONE_TIME_CODE_SUBJECT = 'Your remi one-time code'
 PAGES_DECLARED = ('landing', 'promo')
 PLATFORMS_DECLARED = ('linux', 'macos', 'windows')
 PROMO_CODE_OVERLONG = 'P' * 65
@@ -130,6 +151,7 @@ SIGNINGS = ('forged', 'missing', 'stale', 'valid')
 STATUS_TRANSIENT_MIN = 500
 STATUS_TOO_MANY = 429
 STATUSES_KNOWN = frozenset(HTTPStatus)
+SUBJECTS_ACCOUNT = (EMAIL_CHANGE_SUBJECT, EMAIL_CHANGED_SUBJECT, ONE_TIME_CODE_SUBJECT)
 ROWS_CHECK_EVERY_STEPS = 50
 TOKEN_CHECK_EVERY_STEPS = 25
 
@@ -153,6 +175,10 @@ ACTIONS_REFUSED = (
     'NEW-CHAT',
 )
 
+EMAIL_CHANGE_LIMIT_MESSAGE = (
+    '5 one-time codes were requested for this account in the last hour. Try again later.'
+)
+
 EMAILS_VALID = (
     'avery@example.com',
     'Avery@Example.com',
@@ -160,6 +186,20 @@ EMAILS_VALID = (
     'riley@example.com',
     'quinn@example.com',
     'sam@example.com',
+)
+
+EMAILS_ACCEPTED = EMAILS_VALID + EMAILS_CHANGE_ONLY
+
+ONE_TIME_CODE_LIMIT_MESSAGE = (
+    '5 one-time codes were requested for this email in the last hour. Try again later.'
+)
+
+ONE_TIME_CODES_UNSENT = (
+    ('', None),
+    ('K7QM-4XWD-9HT', None),
+    ('UUUU-UUUU-UUUU', None),
+    ('P' * 65, None),
+    ('ZZZZ-ZZZZ-ZZZZ', 'ZZZZZZZZZZZZ'),
 )
 
 SHARED_PROMOS = (
@@ -230,8 +270,8 @@ class SimulatedSendgrid(SendgridFake):
     def __init__(self) -> None:
         super().__init__()
 
-        self.delivered: list[tuple[str, float]] = []
         self.fault_next = False
+        self.funnel_delivered: list[tuple[str, float]] = []
 
     def open(self, request: Request, timeout: float | None = None) -> addinfourl:
         assert request.get_method() == 'POST'
@@ -244,9 +284,11 @@ class SimulatedSendgrid(SendgridFake):
             self.error = TimeoutError('simulated SendGrid fault')
 
         response = super().open(request, timeout)
-        recipient = self.requests[-1].payload['personalizations'][0]['to'][0]['email']
+        personalization = self.requests[-1].payload['personalizations'][0]
 
-        self.delivered.append((recipient, time.time()))
+        if personalization['subject'] not in SUBJECTS_ACCOUNT:
+            delivery = (personalization['to'][0]['email'], time.time())
+            self.funnel_delivered.append(delivery)
 
         return response
 
@@ -268,6 +310,20 @@ def _body(response: Response) -> dict[str, Any]:
     assert response['Content-Type'].startswith('application/json')
 
     return response.json()
+
+
+def _email_refusal(email: str) -> Expected | None:
+    assert email == email.strip()
+    assert email.isprintable()
+
+    if len(email) > 254:
+        message = 'Enter an email address of at most 254 characters.'
+        return Expected('request_invalid', message, 400)
+
+    if email not in EMAILS_ACCEPTED:
+        return Expected('request_invalid', 'Enter a valid email address.', 400)
+
+    return None
 
 
 def _expected_check(response: Response, expected: Expected, label: str) -> None:
@@ -293,6 +349,70 @@ def _expected_check(response: Response, expected: Expected, label: str) -> None:
             invariant_violated(f'{label}: expected {expected.message!r}, got {error["message"]!r}')
 
 
+def _one_time_code_read(payload: dict[str, Any], subject: str) -> tuple[str, str]:
+    assert payload['personalizations']
+    assert payload['content']
+    assert subject in SUBJECTS_ACCOUNT
+
+    personalization = payload['personalizations'][0]
+    texts = [part['value'] for part in payload['content'] if part['type'] == 'text/plain']
+
+    if personalization['subject'] != subject:
+        invariant_violated(f'a one-time code went out as {personalization["subject"]!r}')
+
+    if len(texts) != 1:
+        invariant_violated(f'a one-time code email carries {len(texts)} plain-text parts')
+
+    found = ONE_TIME_CODE_PATTERN.findall(texts[0])
+
+    if len(found) != 1:
+        invariant_violated(f'a one-time code email carries {len(found)} codes')
+
+    return personalization['to'][0]['email'], found[0]
+
+
+def _one_time_code_typed(rng: random.Random, code: str) -> str:
+    assert isinstance(rng, random.Random)
+    assert ONE_TIME_CODE_PATTERN.fullmatch(code) is not None
+    assert code == code.upper()
+
+    groups = code.split('-')
+    confusable = code.replace('0', 'O').replace('1', 'l')
+
+    variants = (
+        code,
+        code.lower(),
+        ''.join(groups),
+        ' '.join(groups),
+        f'  {code}\n',
+        confusable,
+    )
+
+    return rng.choice(variants)
+
+
+def _sign_in_finish_coverage(
+    run: Run,
+    *,
+    code_normalized: str | None,
+    expected: Expected,
+) -> None:
+    assert 0 <= run.step < STEP_COUNT_MAX
+    assert code_normalized is None or len(code_normalized) == 12
+    assert (expected.code == '') == (expected.status < HTTPStatus.BAD_REQUEST)
+
+    well_formed = code_normalized is not None
+    unmatched = well_formed and expected.message == ONE_TIME_CODE_INVALID_MESSAGE
+
+    run.sometimes('sign-in by a one-time code', condition=expected.status == 200)
+    run.sometimes('sign-in refused a code that matches nothing', condition=unmatched)
+
+    run.sometimes(
+        'sign-in refused an expired code',
+        condition=expected.message == ONE_TIME_CODE_EXPIRED_MESSAGE,
+    )
+
+
 def _signup_form_refusal(form: SignupForm) -> Expected | None:
     assert isinstance(form.email, str)
     assert isinstance(form.name, str)
@@ -314,7 +434,7 @@ def _signup_form_refusal(form: SignupForm) -> Expected | None:
     if len(form.promo_code.strip()) > PROMO_CODE_LENGTH_MAX:
         return Expected('promo_invalid', 'A promo code has at most 64 characters.', 400)
 
-    if email_clean not in EMAILS_VALID:
+    if email_clean not in EMAILS_ACCEPTED:
         return Expected('request_invalid', 'Enter a valid email address.', 400)
 
     return None
@@ -359,12 +479,17 @@ class RemiSimulation:
         self.world = world
         self.model = world.model
         self.actions_enabled = self._actions_weighted()
+        self.inbox: list[tuple[int, str, str]] = []
+        self.inbox_change: list[tuple[int, str, str]] = []
         self.reconciled: list[str] = []
         self.rows_clean = rows_clean(
             Account,
+            AccountEmailChange,
             AccountLedgerEntry,
+            AccountOneTimeCode,
             AccountPayment,
             AccountQuestion,
+            AccountToken,
             PromoCode,
         )
 
@@ -430,6 +555,8 @@ class RemiSimulation:
             (self.complimentary_start, 1),
             (self.download, 2),
             (self.email, 3),
+            (self.email_change, 3),
+            (self.email_change_finish, 2),
             (self.idle, 1),
             (self.promo_create, 1),
             (self.promo_redeem, 3),
@@ -438,6 +565,8 @@ class RemiSimulation:
             (self.question_burst, 1),
             (self.question_finish, 3),
             (self.question_start, 4),
+            (self.sign_in_email, 2),
+            (self.sign_in_email_finish, 2),
             (self.signup, 5),
             (self.stripe_foreign, 1),
             (self.stripe_pay, 3),
@@ -557,7 +686,7 @@ class RemiSimulation:
         faults = self.world.faults
 
         if faults is not None:
-            if faults.database_rate > 0.0:
+            if faults.database_enabled:
                 return self._attempt_faulted(run, exchange, faults)
 
         response = exchange.send()
@@ -568,7 +697,7 @@ class RemiSimulation:
     def _attempt_faulted(self, run: Run, exchange: Exchange, faults: Faults) -> Response | None:
         assert 0 <= run.step < STEP_COUNT_MAX
         assert exchange.label != ''
-        assert faults.database_rate > 0.0
+        assert faults.database_enabled
 
         try:
             with database_faults_installed(faults, run.rng) as tally:
@@ -659,6 +788,13 @@ class RemiSimulation:
         promo_code = run.rng.choice(['', '', self._promo_code_choice(run)])
         region = run.rng.choice(REGIONS_VALID * 4 + REGIONS_INVALID)
         form = SignupForm(email=email, name=name, promo_code=promo_code, region=region)
+
+        self._signup_with(run, form)
+
+    def _signup_with(self, run: Run, form: SignupForm) -> None:
+        assert 0 <= run.step < STEP_COUNT_MAX
+        assert form.email.isprintable()
+
         body = form._asdict()
         expected = self._signup_expected(form)
         known_pks = set(self.model.accounts)
@@ -705,15 +841,24 @@ class RemiSimulation:
                 account.token = None
                 run.sometimes('signup answer lost, account orphaned')
 
+                self._sign_in_email_attempt(run, form.email, count=1)
+
         run.sometimes('signup created an account', condition=expected.status == 201)
         run.sometimes('signup refused a promo', condition=expected.code == 'promo_invalid')
+
+        run.sometimes(
+            'signup refused a taken email',
+            condition=expected.message == EMAIL_TAKEN_MESSAGE,
+        )
 
         run.sometimes(
             'signup refused a region',
             condition=expected.message == REGION_UNKNOWN_MESSAGE,
         )
 
-        run.sometimes('signup with a promo', condition=expected.status == 201 and promo_code != '')
+        promoted = expected.status == 201 and form.promo_code != ''
+
+        run.sometimes('signup with a promo', condition=promoted)
 
     def _signup_expected(self, form: SignupForm) -> Expected:
         assert form.email.isprintable()
@@ -726,6 +871,9 @@ class RemiSimulation:
         if refusal is not None:
             return refusal
 
+        if self.model.account_by_email(form.email.strip()) is not None:
+            return Expected('request_invalid', EMAIL_TAKEN_MESSAGE, 400)
+
         if form.promo_code.strip() == '':
             return Expected('', '', 201)
 
@@ -733,7 +881,7 @@ class RemiSimulation:
         return refusal or Expected('', '', 201)
 
     def _signup_apply(self, form: SignupForm, token: str) -> AccountModel:
-        assert form.email.strip() in EMAILS_VALID
+        assert form.email.strip() in EMAILS_ACCEPTED
         assert 0 < len(form.name.strip()) <= NAME_LENGTH_MAX
         assert len(form.promo_code.strip()) <= PROMO_CODE_LENGTH_MAX
         assert form.region in REGIONS_VALID
@@ -751,7 +899,7 @@ class RemiSimulation:
             name=form.name.strip(),
             region=form.region,
             token=token,
-            token_hash=token_digest(token),
+            token_hashes={token_digest(token)},
         )
 
         self.model.accounts[account.id] = account
@@ -788,7 +936,7 @@ class RemiSimulation:
             name=form.name.strip(),
             region=form.region,
             token=None,
-            token_hash=row.token_hash,
+            token_hashes=set(row.tokens.values_list('token_hash', flat=True)),
         )
 
         self.model.accounts[account.id] = account
@@ -2001,13 +2149,17 @@ class RemiSimulation:
         token = Account.objects.get(pk=account.id).services.processor.token_issue()
 
         assert token != account.token
+        assert token not in account.tokens_other
         assert token not in account.tokens_retired
 
         if account.token is not None:
             account.tokens_retired.append(account.token)
 
+        account.tokens_retired.extend(account.tokens_other)
+        account.tokens_other.clear()
+
         account.token = token
-        account.token_hash = token_digest(token)
+        account.token_hashes = {token_digest(token)}
 
         run.sometimes('sign-in code reissued')
 
@@ -2020,6 +2172,856 @@ class RemiSimulation:
             return None
 
         return self.model.accounts[run.rng.choice(sorted(self.model.accounts))]
+
+    def sign_in_email(self, run: Run) -> None:
+        assert 0 <= run.step < STEP_COUNT_MAX
+
+        known = [account.email for account in self.model.accounts.values()]
+        addresses_raw = [*known, *EMAILS_VALID, *EMAILS_INVALID]
+        address_raw = run.rng.choice(addresses_raw)
+        addresses = [address_raw, f' {address_raw}  ']
+        address = run.rng.choice(addresses)
+        burst = run.rng.random() < 0.15
+        count = ONE_TIME_CODE_HOUR_COUNT_MAX + 1 if burst else 1
+
+        self._sign_in_email_attempt(run, address, count=count)
+
+    def _sign_in_email_attempt(self, run: Run, address: str, *, count: int) -> None:
+        assert 0 <= run.step < STEP_COUNT_MAX
+        assert address.isprintable()
+        assert 0 < count <= ONE_TIME_CODE_HOUR_COUNT_MAX + 1
+
+        inbox_count = len(self.inbox)
+
+        for _ in range(count):
+            self._sign_in_email_for(run, address)
+
+        if len(self.inbox) == inbox_count:
+            return
+
+        if run.rng.random() < 0.6:
+            _, _, code_sent = self.inbox[-1]
+            code = _one_time_code_typed(run.rng, code_sent)
+            code_normalized = code_sent.replace('-', '')
+
+            self._sign_in_email_finish_for(
+                run,
+                address,
+                code=code,
+                code_normalized=code_normalized,
+            )
+
+    def _sign_in_email_for(self, run: Run, address: str) -> None:
+        assert 0 <= run.step < STEP_COUNT_MAX
+        assert address.isprintable()
+        assert not self.world.sendgrid.fault_next
+
+        email = address.strip()
+        account = self.model.account_by_email(email) if email in EMAILS_ACCEPTED else None
+        fault = self.world.faults is not None and self.world.faults.sendgrid_roll(run.rng)
+        expected = self._sign_in_email_expected(email, account, fault=fault)
+        requests_count = len(self.world.sendgrid.requests)
+        body = {'email': address}
+
+        def send() -> Response:
+            assert not self.world.sendgrid.fault_next
+            assert len(self.world.sendgrid.requests) == requests_count
+
+            self.world.sendgrid.fault_next = fault
+            return self._post_json(ACCOUNT_SIGN_IN_PATH, body, None)
+
+        def settle(response: Response) -> None:
+            assert response.status_code in STATUSES_KNOWN
+
+            self.world.sendgrid.fault_next = False
+
+            _expected_check(response, expected, 'sign-in email')
+
+            sent = self.world.sendgrid.requests[requests_count:]
+
+            if response.status_code not in ONE_TIME_CODE_STATUSES_MADE:
+                if sent:
+                    invariant_violated(f'a refused sign-in email still sent {len(sent)} emails')
+
+                return
+
+            assert account is not None
+
+            self._one_time_code_received(account, sent)
+
+        def reconcile() -> None:
+            assert self.world.faults is not None
+
+            self.world.sendgrid.fault_next = False
+            sent = self.world.sendgrid.requests[requests_count:]
+
+            self._sign_in_email_reconcile(account, sent)
+
+        exchange = Exchange('sign-in email', reconcile, retried=False, send=send, settle=settle)
+
+        self._exchange(run, exchange)
+
+        run.sometimes('sign-in code emailed', condition=expected.status == 204)
+        run.sometimes('sign-in code email SendGrid fault', condition=expected.status == 503)
+        run.sometimes('sign-in codes held at five an hour', condition=expected.status == 429)
+
+        run.sometimes(
+            'sign-in email refused an address without an account',
+            condition=expected.message == ACCOUNT_EMAIL_UNKNOWN_MESSAGE,
+        )
+
+    def _sign_in_email_expected(
+        self,
+        email: str,
+        account: AccountModel | None,
+        *,
+        fault: bool,
+    ) -> Expected:
+        assert email == email.strip()
+        assert account is None or account.email.casefold() == email.casefold()
+
+        refusal = _email_refusal(email)
+
+        if refusal is not None:
+            return refusal
+
+        if account is None:
+            return Expected('request_invalid', ACCOUNT_EMAIL_UNKNOWN_MESSAGE, 400)
+
+        if account.one_time_code_hour_count(timezone.now()) >= ONE_TIME_CODE_HOUR_COUNT_MAX:
+            return Expected('one_time_code_limit', ONE_TIME_CODE_LIMIT_MESSAGE, 429)
+
+        if fault:
+            return Expected('email_unavailable', EMAIL_FAILED_MESSAGE, 503)
+
+        return Expected('', '', 204)
+
+    def _sign_in_email_reconcile(
+        self,
+        account: AccountModel | None,
+        sent: list[SendgridRequest],
+    ) -> None:
+        assert self.world.faults is not None
+        assert account is None or self.model.accounts.get(account.id) is account
+        assert self.world.sendgrid.requests[len(self.world.sendgrid.requests) - len(sent):] == sent
+
+        if account is None:
+            if sent:
+                invariant_violated('a faulted sign-in email for no account still sent a code')
+
+            return
+
+        stored = Account.objects.get(pk=account.id)
+        hashes = set(stored.one_time_codes.values_list('code_hash', flat=True))
+
+        if hashes == account.one_time_codes.keys():
+            if sent:
+                invariant_violated(f'a rolled-back sign-in email for {account.id} sent a code')
+
+            return
+
+        if account.one_time_code_hour_count(timezone.now()) >= ONE_TIME_CODE_HOUR_COUNT_MAX:
+            invariant_violated(f'a one-time code committed for {account.id} past the hourly limit')
+
+        self.reconciled.append('one-time code committed before a database fault')
+        self._one_time_code_received(account, sent)
+
+    def _one_time_code_received(self, account: AccountModel, sent: list[SendgridRequest]) -> None:
+        assert self.model.accounts.get(account.id) is account
+        assert len(self.inbox) < STEP_COUNT_MAX * (ONE_TIME_CODE_HOUR_COUNT_MAX + 1)
+        assert self.world.sendgrid.requests[len(self.world.sendgrid.requests) - len(sent):] == sent
+
+        if len(sent) != 1:
+            invariant_violated(f'one sign-in email made {len(sent)} SendGrid requests')
+
+        recipient, code = _one_time_code_read(sent[0].payload, ONE_TIME_CODE_SUBJECT)
+
+        if recipient != account.email:
+            invariant_violated(f'the one-time code of {account.id} went to {recipient}')
+
+        code_hash = token_digest(code.replace('-', ''))
+        received = (account.id, recipient, code)
+
+        account.one_time_code_add(code_hash, timezone.now())
+        self.inbox.append(received)
+
+    def sign_in_email_finish(self, run: Run) -> None:
+        assert 0 <= run.step < STEP_COUNT_MAX
+
+        code, code_normalized, address = self._one_time_code_choice(run)
+
+        self._sign_in_email_finish_for(
+            run,
+            address,
+            code=code,
+            code_normalized=code_normalized,
+        )
+
+    def _sign_in_email_finish_for(
+        self,
+        run: Run,
+        address: str,
+        *,
+        code: str,
+        code_normalized: str | None,
+    ) -> None:
+        assert 0 <= run.step < STEP_COUNT_MAX
+        assert address.isprintable()
+        assert code_normalized is None or len(code) >= len(code_normalized)
+        assert code_normalized is None or len(code_normalized) == 12
+
+        email = address.strip()
+        account = self.model.account_by_email(email) if email in EMAILS_ACCEPTED else None
+        body = {'code': code, 'email': address}
+        issued: list[str] = []
+        orphaned: list[int] = []
+
+        expected = self._sign_in_finish_expected(
+            account,
+            code_normalized=code_normalized,
+            email=email,
+        )
+
+        def send() -> Response:
+            assert not issued
+
+            return self._post_json(ACCOUNT_SIGN_IN_FINISH_PATH, body, None)
+
+        def settle(response: Response) -> None:
+            assert response.status_code in STATUSES_KNOWN
+            assert not issued
+
+            token = self._sign_in_finish_settled(account, expected, response)
+
+            if token is not None:
+                issued.append(token)
+
+        def reconcile() -> None:
+            assert self.world.faults is not None
+            assert not issued
+            assert not orphaned
+
+            if account is not None:
+                if self._sign_in_finish_reconcile(account, expected):
+                    orphaned.append(account.id)
+
+        exchange = Exchange('sign-in finish', reconcile, retried=False, send=send, settle=settle)
+        response = self._exchange(run, exchange)
+
+        _sign_in_finish_coverage(run, code_normalized=code_normalized, expected=expected)
+
+        if response is None:
+            lost = len(issued) + len(orphaned) > 0
+
+            run.sometimes('sign-in answer lost, token orphaned', condition=lost)
+            return
+
+        if not issued:
+            return
+
+        assert account is not None
+
+        self._sign_in_token_take(run, account, issued[0])
+
+    def _one_time_code_choice(self, run: Run) -> tuple[str, str | None, str]:
+        assert 0 <= run.step < STEP_COUNT_MAX
+        assert len(self.inbox) <= STEP_COUNT_MAX * (ONE_TIME_CODE_HOUR_COUNT_MAX + 1)
+
+        address_any = run.rng.choice(EMAILS_VALID + EMAILS_INVALID)
+        unsent = not self.inbox or run.rng.random() < 0.2
+
+        if unsent:
+            code, code_normalized = run.rng.choice(ONE_TIME_CODES_UNSENT)
+            return code, code_normalized, address_any
+
+        account_id, recipient, code_sent = run.rng.choice(self.inbox[-2:] * 3 + self.inbox)
+        address_current = self.model.accounts[account_id].email
+        addresses = [recipient, recipient, f' {recipient} ', address_current, address_any]
+        address = run.rng.choice(addresses)
+        code = _one_time_code_typed(run.rng, code_sent)
+
+        return code, code_sent.replace('-', ''), address
+
+    def _sign_in_finish_expected(
+        self,
+        account: AccountModel | None,
+        *,
+        code_normalized: str | None,
+        email: str,
+    ) -> Expected:
+        assert code_normalized is None or len(code_normalized) == 12
+        assert email == email.strip()
+        assert account is None or account.email.casefold() == email.casefold()
+
+        invalid = Expected('request_invalid', ONE_TIME_CODE_INVALID_MESSAGE, 400)
+
+        if code_normalized is None:
+            return invalid
+
+        refusal = _email_refusal(email)
+
+        if refusal is not None:
+            return refusal
+
+        if account is None:
+            return invalid
+
+        code_hash = token_digest(code_normalized)
+
+        if code_hash not in account.one_time_codes:
+            return invalid
+
+        if account.one_time_code_expired(code_hash, timezone.now()):
+            return Expected('request_invalid', ONE_TIME_CODE_EXPIRED_MESSAGE, 400)
+
+        return Expected('', '', 200)
+
+    def _sign_in_finish_reconcile(self, account: AccountModel, expected: Expected) -> bool:
+        assert self.world.faults is not None
+        assert self.model.accounts.get(account.id) is account
+        assert (expected.code == '') == (expected.status < HTTPStatus.BAD_REQUEST)
+
+        stored = Account.objects.get(pk=account.id)
+        added = set(stored.tokens.values_list('token_hash', flat=True)) - account.token_hashes
+
+        if not added:
+            return False
+
+        if expected.status != 200:
+            invariant_violated(f'a refused sign-in for {account.id} still added a token')
+
+        if len(added) != 1:
+            invariant_violated(f'one sign-in added {len(added)} tokens to {account.id}')
+
+        account.token_hashes |= added
+
+        account.one_time_codes.clear()
+        self.reconciled.append('sign-in committed before a database fault')
+
+        return True
+
+    def _sign_in_finish_settled(
+        self,
+        account: AccountModel | None,
+        expected: Expected,
+        response: Response,
+    ) -> str | None:
+        assert account is None or self.model.accounts.get(account.id) is account
+        assert (expected.code == '') == (expected.status < HTTPStatus.BAD_REQUEST)
+        assert response.status_code in STATUSES_KNOWN
+
+        _expected_check(response, expected, 'sign-in finish')
+
+        if response.status_code != 200:
+            return None
+
+        assert account is not None
+
+        reply = _body(response)
+        token = reply['token']
+
+        self._signed_in_by_code(account, token)
+
+        if reply['account'] != self._account_json(account):
+            invariant_violated(f'sign-in answered {reply["account"]} for {account}')
+
+        return token
+
+    def _signed_in_by_code(self, account: AccountModel, token: str) -> None:
+        assert self.model.accounts.get(account.id) is account
+        assert token not in account.tokens_retired
+
+        token_hash = token_digest(token)
+
+        if token_hash in account.token_hashes:
+            invariant_violated(f'a sign-in for {account.id} answered a token it already held')
+
+        account.token_hashes.add(token_hash)
+        account.one_time_codes.clear()
+
+    def _sign_in_token_take(self, run: Run, account: AccountModel, token: str) -> None:
+        assert 0 <= run.step < STEP_COUNT_MAX
+        assert token_digest(token) in account.token_hashes
+        assert token not in account.tokens_other
+
+        run.sometimes(
+            'sign-in by a one-time code recovered an orphaned account',
+            condition=account.token is None,
+        )
+
+        if account.token is not None:
+            account.tokens_other.append(account.token)
+
+        account.token = token
+
+    def email_change(self, run: Run) -> None:
+        assert 0 <= run.step < STEP_COUNT_MAX
+
+        account = self._account_pick(run)
+
+        if account is None:
+            return
+
+        address_raw = run.rng.choice(EMAILS_VALID + EMAILS_CHANGE_ONLY * 2 + EMAILS_INVALID)
+        addresses = [address_raw, f' {address_raw}  ']
+        address = run.rng.choice(addresses)
+        burst = run.rng.random() < 0.15
+        count = ONE_TIME_CODE_HOUR_COUNT_MAX + 1 if burst else 1
+        inbox_count = len(self.inbox_change)
+
+        for _ in range(count):
+            self._email_change_for(run, account, address)
+
+        if len(self.inbox_change) == inbox_count:
+            return
+
+        roll = run.rng.random()
+
+        if roll < 0.15:
+            self._email_change_contest(run, address)
+
+        if roll < 0.6:
+            _, _, code_sent = self.inbox_change[-1]
+            code = _one_time_code_typed(run.rng, code_sent)
+            code_normalized = code_sent.replace('-', '')
+
+            self._email_change_finish_for(
+                run,
+                account,
+                address,
+                code=code,
+                code_normalized=code_normalized,
+            )
+
+    def _email_change_contest(self, run: Run, address: str) -> None:
+        assert 0 <= run.step < STEP_COUNT_MAX
+        assert address.strip() in EMAILS_ACCEPTED
+
+        name = run.rng.choice(NAMES_VALID)
+        region = run.rng.choice(REGIONS_VALID)
+        form = SignupForm(email=address, name=name, promo_code='', region=region)
+
+        run.log(f'a signup contests the pending change to {address.strip()}')
+
+        self._signup_with(run, form)
+
+    def _email_change_for(self, run: Run, account: AccountModel, address: str) -> None:
+        assert 0 <= run.step < STEP_COUNT_MAX
+        assert account.token is not None
+        assert address.isprintable()
+        assert not self.world.sendgrid.fault_next
+
+        email = address.strip()
+        fault = self.world.faults is not None and self.world.faults.sendgrid_roll(run.rng)
+        expected = self._email_change_expected(account, email, fault=fault)
+        requests_count = len(self.world.sendgrid.requests)
+        body = {'email': address}
+
+        def send() -> Response:
+            assert not self.world.sendgrid.fault_next
+            assert len(self.world.sendgrid.requests) == requests_count
+
+            self.world.sendgrid.fault_next = fault
+            return self._post_json(ACCOUNT_EMAIL_CHANGE_PATH, body, account.token)
+
+        def settle(response: Response) -> None:
+            assert response.status_code in STATUSES_KNOWN
+
+            self.world.sendgrid.fault_next = False
+
+            _expected_check(response, expected, 'email change')
+
+            sent = self.world.sendgrid.requests[requests_count:]
+
+            if response.status_code not in ONE_TIME_CODE_STATUSES_MADE:
+                if sent:
+                    invariant_violated(f'a refused email change still sent {len(sent)} emails')
+
+                return
+
+            self._email_change_received(account, email, sent)
+
+        def reconcile() -> None:
+            assert self.world.faults is not None
+
+            self.world.sendgrid.fault_next = False
+            sent = self.world.sendgrid.requests[requests_count:]
+
+            self._email_change_reconcile(account, email, sent)
+
+        exchange = Exchange('email change', reconcile, retried=False, send=send, settle=settle)
+
+        self._exchange(run, exchange)
+
+        run.sometimes('email change code emailed', condition=expected.status == 204)
+        run.sometimes('email change code SendGrid fault', condition=expected.status == 503)
+        run.sometimes('email change codes held at five an hour', condition=expected.status == 429)
+
+        run.sometimes(
+            'email change refused the address the account uses',
+            condition=expected.message == EMAIL_CHANGE_CURRENT_MESSAGE,
+        )
+
+        run.sometimes(
+            'email change refused an address another account uses',
+            condition=expected.message == EMAIL_CHANGE_TAKEN_MESSAGE,
+        )
+
+    def _email_change_expected(
+        self,
+        account: AccountModel,
+        email: str,
+        *,
+        fault: bool,
+    ) -> Expected:
+        assert email == email.strip()
+        assert self.model.accounts.get(account.id) is account
+
+        refusal = _email_refusal(email) or self._email_change_holder_refusal(account, email)
+
+        if refusal is not None:
+            return refusal
+
+        if account.email_change_hour_count(timezone.now()) >= ONE_TIME_CODE_HOUR_COUNT_MAX:
+            return Expected('one_time_code_limit', EMAIL_CHANGE_LIMIT_MESSAGE, 429)
+
+        if fault:
+            return Expected('email_unavailable', EMAIL_FAILED_MESSAGE, 503)
+
+        return Expected('', '', 204)
+
+    def _email_change_received(
+        self,
+        account: AccountModel,
+        email: str,
+        sent: list[SendgridRequest],
+    ) -> None:
+        assert self.model.accounts.get(account.id) is account
+        assert len(self.inbox_change) < STEP_COUNT_MAX * (ONE_TIME_CODE_HOUR_COUNT_MAX + 1)
+        assert email == email.strip()
+        assert self.world.sendgrid.requests[len(self.world.sendgrid.requests) - len(sent):] == sent
+
+        if len(sent) != 1:
+            invariant_violated(f'one email change made {len(sent)} SendGrid requests')
+
+        recipient, code = _one_time_code_read(sent[0].payload, EMAIL_CHANGE_SUBJECT)
+
+        if recipient != email:
+            invariant_violated(f'the email change code of {account.id} went to {recipient}')
+
+        code_hash = token_digest(code.replace('-', ''))
+        received = (account.id, recipient, code)
+
+        account.email_change_add(code_hash=code_hash, email=email, now=timezone.now())
+        self.inbox_change.append(received)
+
+    def _email_change_reconcile(
+        self,
+        account: AccountModel,
+        email: str,
+        sent: list[SendgridRequest],
+    ) -> None:
+        assert self.world.faults is not None
+        assert self.model.accounts.get(account.id) is account
+        assert email == email.strip()
+        assert self.world.sendgrid.requests[len(self.world.sendgrid.requests) - len(sent):] == sent
+
+        stored = Account.objects.get(pk=account.id)
+        hashes = set(stored.email_changes.values_list('code_hash', flat=True))
+
+        if hashes == account.email_changes.keys():
+            if sent:
+                invariant_violated(f'a rolled-back email change for {account.id} sent a code')
+
+            return
+
+        if account.email_change_hour_count(timezone.now()) >= ONE_TIME_CODE_HOUR_COUNT_MAX:
+            invariant_violated(f'an email change committed for {account.id} past the hourly limit')
+
+        self.reconciled.append('email change code committed before a database fault')
+        self._email_change_received(account, email, sent)
+
+    def email_change_finish(self, run: Run) -> None:
+        assert 0 <= run.step < STEP_COUNT_MAX
+
+        account_any = self._account_pick(run)
+
+        if account_any is None:
+            return
+
+        account, address, code, code_normalized = self._email_change_code_choice(run, account_any)
+
+        self._email_change_finish_for(
+            run,
+            account,
+            address,
+            code=code,
+            code_normalized=code_normalized,
+        )
+
+    def _email_change_code_choice(
+        self,
+        run: Run,
+        account_any: AccountModel,
+    ) -> tuple[AccountModel, str, str, str | None]:
+        assert 0 <= run.step < STEP_COUNT_MAX
+        assert len(self.inbox_change) <= STEP_COUNT_MAX * (ONE_TIME_CODE_HOUR_COUNT_MAX + 1)
+        assert account_any.token is not None
+
+        address_any = run.rng.choice(EMAILS_ACCEPTED + EMAILS_INVALID)
+        choice = run.rng.random()
+        unsent = not self.inbox_change or choice < 0.15
+
+        if unsent:
+            code, code_normalized = run.rng.choice(ONE_TIME_CODES_UNSENT)
+            return account_any, address_any, code, code_normalized
+
+        if self.inbox:
+            if choice < 0.25:
+                _, recipient, code_sent = run.rng.choice(self.inbox)
+                code = _one_time_code_typed(run.rng, code_sent)
+                address = run.rng.choice([recipient, account_any.email])
+
+                return account_any, address, code, code_sent.replace('-', '')
+
+        received = run.rng.choice(self.inbox_change[-2:] * 3 + self.inbox_change)
+        account_id, recipient, code_sent = received
+        owner = self.model.accounts[account_id]
+        account = account_any
+
+        if owner.token is not None:
+            if choice < 0.9:
+                account = owner
+
+        addresses = [recipient, recipient, f' {recipient} ', address_any]
+        address = run.rng.choice(addresses)
+        code = _one_time_code_typed(run.rng, code_sent)
+
+        return account, address, code, code_sent.replace('-', '')
+
+    def _email_change_finish_for(
+        self,
+        run: Run,
+        account: AccountModel,
+        address: str,
+        *,
+        code: str,
+        code_normalized: str | None,
+    ) -> None:
+        assert 0 <= run.step < STEP_COUNT_MAX
+        assert self.model.accounts.get(account.id) is account
+        assert address.isprintable()
+        assert code_normalized is None or len(code) >= len(code_normalized)
+        assert code_normalized is None or len(code_normalized) == 12
+        assert not self.world.sendgrid.fault_next
+
+        email = address.strip()
+        fault = self.world.faults is not None and self.world.faults.sendgrid_roll(run.rng)
+        body = {'code': code, 'email': address}
+
+        expected = self._email_change_finish_expected(
+            account,
+            code_normalized=code_normalized,
+            email=email,
+        )
+
+        exchange = self._email_change_finish_exchange(
+            account,
+            expected,
+            body=body,
+            code_normalized=code_normalized,
+            fault=fault,
+        )
+
+        self._exchange(run, exchange)
+
+        changed_ok = expected.status == 200
+        well_formed = code_normalized is not None
+        unmatched = well_formed and expected.message == ONE_TIME_CODE_INVALID_MESSAGE
+
+        run.sometimes('email changed by a code', condition=changed_ok)
+        run.sometimes('email change notice SendGrid fault', condition=changed_ok and fault)
+        run.sometimes('email change finish refused an unmatched code', condition=unmatched)
+
+        run.sometimes(
+            'email change finish refused an expired code',
+            condition=expected.message == ONE_TIME_CODE_EXPIRED_MESSAGE,
+        )
+
+        run.sometimes(
+            'email change finish refused an address taken since its code',
+            condition=expected.message == EMAIL_CHANGE_TAKEN_MESSAGE,
+        )
+
+    def _email_change_finish_exchange(
+        self,
+        account: AccountModel,
+        expected: Expected,
+        *,
+        body: dict[str, str],
+        code_normalized: str | None,
+        fault: bool,
+    ) -> Exchange:
+        assert self.model.accounts.get(account.id) is account
+        assert (expected.code == '') == (expected.status < HTTPStatus.BAD_REQUEST)
+        assert body.keys() == {'code', 'email'}
+        assert code_normalized is None or len(code_normalized) == 12
+        assert not fault or self.world.faults is not None
+
+        requests_count = len(self.world.sendgrid.requests)
+        changed: list[str] = []
+
+        def send() -> Response:
+            assert account.token is not None
+            assert not changed
+
+            self.world.sendgrid.fault_next = fault
+            return self._post_json(ACCOUNT_EMAIL_CHANGE_FINISH_PATH, body, account.token)
+
+        def settle(response: Response) -> None:
+            assert response.status_code in STATUSES_KNOWN
+            assert not changed
+
+            self.world.sendgrid.fault_next = False
+
+            _expected_check(response, expected, 'email change finish')
+
+            sent = self.world.sendgrid.requests[requests_count:]
+
+            if response.status_code != 200:
+                if sent:
+                    invariant_violated(f'a refused email change finish sent {len(sent)} emails')
+
+                return
+
+            assert code_normalized is not None
+
+            email_new = account.email_changes[token_digest(code_normalized)].email
+
+            self._email_changed(account, email_new, sent)
+            changed.append(email_new)
+
+            if _body(response) != self._account_json(account):
+                invariant_violated(f'email change answered {_body(response)} for {account}')
+
+        def reconcile() -> None:
+            assert self.world.faults is not None
+            assert not changed
+
+            self.world.sendgrid.fault_next = False
+            sent = self.world.sendgrid.requests[requests_count:]
+
+            self._email_change_finish_reconcile(account, expected, sent)
+
+        return Exchange(
+            'email change finish',
+            reconcile,
+            retried=False,
+            send=send,
+            settle=settle,
+        )
+
+    def _email_change_finish_expected(
+        self,
+        account: AccountModel,
+        *,
+        code_normalized: str | None,
+        email: str,
+    ) -> Expected:
+        assert code_normalized is None or len(code_normalized) == 12
+        assert email == email.strip()
+        assert self.model.accounts.get(account.id) is account
+
+        invalid = Expected('request_invalid', ONE_TIME_CODE_INVALID_MESSAGE, 400)
+
+        if code_normalized is None:
+            return invalid
+
+        refusal = _email_refusal(email)
+
+        if refusal is not None:
+            return refusal
+
+        code_hash = token_digest(code_normalized)
+        change = account.email_change_find(code_hash=code_hash, email=email)
+
+        if change is None:
+            return invalid
+
+        if account.email_change_expired(code_hash, timezone.now()):
+            return Expected('request_invalid', ONE_TIME_CODE_EXPIRED_MESSAGE, 400)
+
+        refusal = self._email_change_holder_refusal(account, change.email)
+        return refusal or Expected('', '', 200)
+
+    def _email_change_holder_refusal(self, account: AccountModel, email: str) -> Expected | None:
+        assert email in EMAILS_ACCEPTED
+        assert self.model.accounts.get(account.id) is account
+
+        holder = self.model.account_by_email(email)
+
+        if holder is None:
+            return None
+
+        if holder is account:
+            return Expected('request_invalid', EMAIL_CHANGE_CURRENT_MESSAGE, 400)
+
+        return Expected('request_invalid', EMAIL_CHANGE_TAKEN_MESSAGE, 400)
+
+    def _email_change_finish_reconcile(
+        self,
+        account: AccountModel,
+        expected: Expected,
+        sent: list[SendgridRequest],
+    ) -> None:
+        assert self.world.faults is not None
+        assert self.model.accounts.get(account.id) is account
+        assert (expected.code == '') == (expected.status < HTTPStatus.BAD_REQUEST)
+        assert self.world.sendgrid.requests[len(self.world.sendgrid.requests) - len(sent):] == sent
+
+        stored = Account.objects.get(pk=account.id)
+
+        if stored.email == account.email:
+            if sent:
+                invariant_violated(f'a rolled-back email change for {account.id} sent a notice')
+
+            return
+
+        if expected.status != 200:
+            invariant_violated(f'a refused email change still moved {account.id} to {stored.email}')
+
+        self.reconciled.append('email change committed before a database fault')
+        self._email_changed(account, stored.email, sent)
+
+    def _email_changed(
+        self,
+        account: AccountModel,
+        email: str,
+        sent: list[SendgridRequest],
+    ) -> None:
+        assert self.model.accounts.get(account.id) is account
+        assert email.upper() != account.email.upper()
+        assert self.world.sendgrid.requests[len(self.world.sendgrid.requests) - len(sent):] == sent
+
+        if len(sent) != 1:
+            invariant_violated(f'one email change sent {len(sent)} notices')
+
+        payload: dict[str, Any] = sent[0].payload
+        personalization = payload['personalizations'][0]
+        recipients = [recipient['email'] for recipient in personalization['to']]
+        parts = [part['value'] for part in payload['content']]
+        subject = personalization['subject']
+
+        if subject != EMAIL_CHANGED_SUBJECT:
+            invariant_violated(f'the notice of {account.id} went out as {subject!r}')
+
+        if recipients != [account.email]:
+            invariant_violated(f'the notice of {account.id} went to {recipients}')
+
+        if any(email.casefold() in part.casefold() for part in parts):
+            invariant_violated(f'the notice of {account.id} named the new address {email}')
+
+        account.email_change_apply(email)
 
     def promo_create(self, run: Run) -> None:
         assert 0 <= run.step < STEP_COUNT_MAX
@@ -2156,13 +3158,15 @@ class RemiSimulation:
             return
 
         for account in self.model.accounts.values():
-            for token in [account.token, *account.tokens_retired]:
+            live = [account.token, *account.tokens_other]
+
+            for token in [*live, *account.tokens_retired]:
                 if token is None:
                     continue
 
                 headers = {'Authorization': f'Bearer {token}'}
                 response = self.world.client.get(ACCOUNT_PATH, headers=headers)
-                current = token == account.token
+                current = token in live
 
                 if (response.status_code == 200) != current:
                     invariant_violated(f'token of {account.id} answered {response.status_code}')
@@ -2198,11 +3202,11 @@ class RemiSimulation:
 
     def invariant_emails_respect_the_address_window(self, run: Run) -> None:
         assert 0 <= run.step < STEP_COUNT_MAX
-        assert len(self.world.sendgrid.delivered) <= len(self.world.sendgrid.requests)
+        assert len(self.world.sendgrid.funnel_delivered) <= len(self.world.sendgrid.requests)
 
         sent_last: dict[str, float] = {}
 
-        for recipient, sent_at in self.world.sendgrid.delivered:
+        for recipient, sent_at in self.world.sendgrid.funnel_delivered:
             key = recipient.casefold()
             previous = sent_last.get(key)
 
@@ -2212,9 +3216,9 @@ class RemiSimulation:
 
             sent_last[key] = sent_at
 
-        if len(self.world.sendgrid.delivered) != len(self.model.emails):
+        if len(self.world.sendgrid.funnel_delivered) != len(self.model.emails):
             invariant_violated(
-                f'{len(self.world.sendgrid.delivered)} emails delivered, '
+                f'{len(self.world.sendgrid.funnel_delivered)} emails delivered, '
                 f'the model sent {len(self.model.emails)}',
             )
 
@@ -2308,7 +3312,9 @@ def snapshot_database(metric: MetricExecutorFake) -> dict[str, object]:
             account.campaign,
             account.region,
             account.is_complimentary,
-            account.token_hash,
+            tuple(sorted(account.tokens.values_list('token_hash', flat=True))),
+            tuple(sorted(account.one_time_codes.values_list('code_hash', flat=True))),
+            tuple(sorted(account.email_changes.values_list('code_hash', 'email'))),
         )
         for account in Account.objects.all()
     )
@@ -2374,7 +3380,9 @@ def snapshot_model(model: WorldModel) -> dict[str, object]:
             account.campaign,
             account.region,
             account.complimentary,
-            account.token_hash,
+            tuple(sorted(account.token_hashes)),
+            tuple(sorted(account.one_time_codes)),
+            tuple(sorted(account.email_change_rows())),
         )
         for account in model.accounts.values()
     )
