@@ -2,6 +2,7 @@ import { assert } from './assert'
 
 
 interface DistanceEditPair {
+    distance_max: number
     source: string
     target: string
 }
@@ -100,16 +101,21 @@ function distance_allowed(known: string): number {
 function distance_edit(pair: DistanceEditPair): number {
     assert(pair.source.length <= DOMAIN_LENGTH_MAX)
     assert(pair.target.length <= DOMAIN_LENGTH_MAX)
+    assert(pair.distance_max >= 0)
+    assert(pair.distance_max < DOMAIN_LENGTH_MAX)
 
-    const { source, target } = pair
+    const { distance_max, source, target } = pair
     const width = target.length + 1
     const table = new Uint8Array((source.length + 1) * width)
+    const distance_over = distance_max + 1
 
     for (let row = 0; row <= source.length; row += 1) table[row * width] = row
-    for (let column = 0; column < width; column += 1) table[column] = column
+    for (let column = 0; column <= target.length; column += 1) table[column] = column
 
     for (let row = 1; row <= source.length; row += 1) {
-        for (let column = 1; column < width; column += 1) {
+        let row_min = cell(table, row * width)
+
+        for (let column = 1; column <= target.length; column += 1) {
             const here = row * width + column
             const kept = source.charCodeAt(row - 1) === target.charCodeAt(column - 1)
 
@@ -123,13 +129,18 @@ function distance_edit(pair: DistanceEditPair): number {
             const insertion = cell(table, here - 1) + 1
             const transposition = swapped ? cell(table, here - 2 * width - 2) + 1 : Infinity
 
-            table[here] = Math.min(substitution, deletion, insertion, transposition)
+            const value = Math.min(substitution, deletion, insertion, transposition)
+
+            table[here] = value
+            row_min = Math.min(row_min, value)
         }
+
+        if (row_min > distance_max) return distance_over
     }
 
-    const distance = cell(table, table.length - 1)
+    const distance = Math.min(cell(table, source.length * width + target.length), distance_over)
 
-    assert(distance >= Math.abs(source.length - target.length))
+    assert(distance >= Math.min(Math.abs(source.length - target.length), distance_over))
     assert(distance <= Math.max(source.length, target.length))
 
     return distance
@@ -139,14 +150,26 @@ function domain_nearest(domain: string): string | null {
     assert(domain.length > 0)
     assert(!EMAIL_DOMAINS.includes(domain))
 
-    const candidates = EMAIL_DOMAINS
-        .filter((known) => Math.abs(known.length - domain.length) <= distance_allowed(known))
-        .map((known) => ({ distance: distance_edit({ source: domain, target: known }), known }))
-        .filter((candidate) => candidate.distance <= distance_allowed(candidate.known))
+    let nearest: string | null = null
+    let nearest_distance = Infinity
 
-    const distance_min = Math.min(...candidates.map((candidate) => candidate.distance))
+    for (const known of EMAIL_DOMAINS) {
+        const distance_max = Math.min(distance_allowed(known), nearest_distance - 1)
 
-    return candidates.find((candidate) => candidate.distance === distance_min)?.known ?? null
+        if (distance_max < 0) continue
+        if (Math.abs(known.length - domain.length) > distance_max) continue
+
+        const distance = distance_edit({ distance_max, source: domain, target: known })
+
+        if (distance <= distance_max) {
+            nearest = known
+            nearest_distance = distance
+        }
+    }
+
+    if (nearest !== null) assert(nearest_distance <= distance_allowed(nearest))
+
+    return nearest
 }
 
 function domain_suggested(domain: string): string | null {
