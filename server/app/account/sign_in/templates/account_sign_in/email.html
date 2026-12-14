@@ -1,0 +1,13 @@
+{% extends 'account_sign_in/email_base.html' %}
+
+{% block preheader %}Your one-time code is {{ code }}. Enter it within {{ minutes }} minutes.{% endblock %}
+
+{% block eyebrow %}Sign in to remi{% endblock %}
+
+{% block headline %}Your one-time code{% endblock %}
+
+{% block lead %}Enter it on the remi sign-in screen within {{ minutes }} minutes. It works once.{% endblock %}
+
+{% block caution %}If you did not ask for this code, you can ignore this email. Nobody can sign in to your account without it.{% endblock %}
+
+{% block reason %}This email was sent because someone asked to sign in to the remi account that uses this address.{% endblock %}

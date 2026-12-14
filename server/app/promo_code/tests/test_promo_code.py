@@ -369,7 +369,10 @@ def test_a_campaign_offer_is_redeemed_once_per_email_and_general_codes_stack(
 
     assert stacked.status_code == 400
     assert other_account.status_code == 400
-    assert other_account.json()['error']['message'] == stacked.json()['error']['message']
+    assert other_account.json()['error']['message'] == (
+        'An account already uses this email. Sign in with a one-time code sent to it.'
+    )
+
     assert stacked.json()['error']['message'] == (
         'This email address already redeemed the Women in Business offer.'
     )
@@ -710,20 +713,20 @@ def test_promo_code_rejected_when_inactive_exhausted_unknown_or_reused(client: C
     account_create(client, email='avery@example.com', promo_code='WIB2026')
 
     cases = [
-        ('someone@example.com', 'OFF', 'not valid'),
-        ('someone@example.com', 'ONCE', 'fully redeemed'),
-        ('AVERY@example.com', 'WIB2026', 'already redeemed'),
-        ('someone@example.com', 'NOPE', 'not valid'),
+        ('someone@example.com', 'OFF', 'promo_invalid', 'not valid'),
+        ('someone@example.com', 'ONCE', 'promo_invalid', 'fully redeemed'),
+        ('AVERY@example.com', 'WIB2026', 'request_invalid', 'already uses this email'),
+        ('someone@example.com', 'NOPE', 'promo_invalid', 'not valid'),
     ]
 
     accounts_before = Account.objects.count()
 
-    for email, code, phrase in cases:
+    for email, code, error_code, phrase in cases:
         body = {'email': email, 'name': 'Avery', 'promo_code': code, 'region': 'CA-AB'}
         response = api_post(client, ACCOUNT_PATH, body=body)
 
         assert response.status_code == 400, code
-        assert response.json()['error']['code'] == 'promo_invalid'
+        assert response.json()['error']['code'] == error_code
         assert phrase in response.json()['error']['message']
 
     assert Account.objects.count() == accounts_before

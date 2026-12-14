@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from harness.simulation.run import Run
 
 
-ACCOUNT_EMAILS = ('avery@example.com', 'avery@example.com', 'morgan@example.com')
+ACCOUNT_EMAILS = ('avery@example.com', 'morgan@example.com', 'riley@example.com')
 ACCOUNT_REGION = 'CA-AB'
 ACTOR_COUNT_MAX = 3
 ACTOR_COUNT_MIN = 2
@@ -160,7 +160,7 @@ class RemiConcurrency:
             name=name,
             region=ACCOUNT_REGION,
             token=token,
-            token_hash=token_digest(token),
+            token_hashes={token_digest(token)},
         )
 
         self.model.accounts[account.id] = account

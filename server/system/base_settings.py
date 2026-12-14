@@ -160,6 +160,7 @@ INSTALLED_APPS = [
     'app.account.ledger.apps.AccountLedgerConfig',
     'app.account.payment.apps.AccountPaymentConfig',
     'app.account.question.apps.AccountQuestionConfig',
+    'app.account.sign_in.apps.AccountSignInConfig',
     'app.account.transcription.apps.AccountTranscriptionConfig',
     'app.checkout.apps.CheckoutConfig',
     'app.funnel.apps.FunnelConfig',

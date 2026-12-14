@@ -53,10 +53,22 @@ clean:
 demo SPEED="normal":
     DEMO_MODE=narrate DEMO_SPEED={{ SPEED }} uv run --only-group demo pytest tests/demo/test_whats_new.py --headed
 
+[doc('Run the email demos, a wrong email fixed and a new computer signed in with an emailed code, in a browser window')]
+[unix]
+demo-email SPEED="normal":
+    DEMO_MODE=narrate DEMO_SPEED={{ SPEED }} uv run --only-group demo pytest tests/demo/test_email.py --headed
+
 [doc('Run the Women in Business journey demo, from the table card to asking the notes, in a browser window')]
 [unix]
 demo-journey SPEED="normal":
     DEMO_MODE=narrate DEMO_SPEED={{ SPEED }} uv run --only-group demo pytest tests/demo/test_wib_journey.py --headed
+
+[doc('Record the email demos to video.mp4 in .demos/email-change and .demos/email-sign-in with their walkthroughs')]
+[unix]
+demo-email-video:
+    DEMO_MODE=narrate DEMO_VIDEO=1 uv run --only-group demo pytest tests/demo/test_email.py
+    uv run --only-group demo limelight-render .demos/email-change --title "Fixing a wrong email in remi"
+    uv run --only-group demo limelight-render .demos/email-sign-in --title "Signing in to remi on a new computer"
 
 [doc('Record the Women in Business journey demo to .demos/wib-journey/video.mp4 with its walkthrough')]
 [unix]
@@ -105,7 +117,7 @@ icon:
 [linux]
 install:
     bun run tauri build --bundles deb --no-sign
-    sudo apt install "./src-tauri/target/release/bundle/deb/remi_$(bun -p "require('./src-tauri/tauri.conf.json').version")_amd64.deb"
+    sudo apt install --reinstall "./src-tauri/target/release/bundle/deb/remi_$(bun -p "require('./src-tauri/tauri.conf.json').version")_amd64.deb"
 
 [doc('Lint the tree with tigerstyle-lsp, the backend with Clippy, and the frontend with ESLint, and check the backend format')]
 lint:
@@ -215,7 +227,7 @@ test-e2e:
 [doc('Build the app against a local world, then run the app client, the website, and the real app against the server, the portal, and the fakes')]
 [linux]
 test-world: server-db
-    REMI_ACCOUNT_HOST=http://127.0.0.1:47801 CARGO_TARGET_DIR={{ justfile_directory() }}/src-tauri/target/world bun run tauri build --debug --no-bundle
+    REMI_ACCOUNT_HOST=http://127.0.0.1:17801 CARGO_TARGET_DIR={{ justfile_directory() }}/src-tauri/target/world bun run tauri build --debug --no-bundle
     cd server && uv run --locked python -m harness.world.run -- cargo test --manifest-path ../src-tauri/Cargo.toml --lib account::live -- --ignored
     cd server && uv run --locked python -m harness.world.run -- bun --cwd={{ justfile_directory() }} run test:world --project website
     cd server && {{ webview_software }} uv run --locked python -m harness.world.run -- xvfb-run -a dbus-run-session --config-file={{ justfile_directory() }}/tests/world/dbus-session.conf -- bun --cwd={{ justfile_directory() }} run test:world --project app

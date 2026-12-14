@@ -17,7 +17,7 @@ services:
             interval: 1s
             retries: 60
         ports:
-            - 127.0.0.1:55432:5432
+            - 127.0.0.1:15432:5432
         volumes:
             - postgres:/var/lib/postgresql/data
 

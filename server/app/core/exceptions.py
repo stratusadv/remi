@@ -38,6 +38,11 @@ class GatewayRefusedError(RefusalError):
     status = 400
 
 
+class OneTimeCodeLimitError(RefusalError):
+    code = 'one_time_code_limit'
+    status = 429
+
+
 class PaymentUnknownError(RefusalError):
     code = 'payment_unknown'
     status = 404

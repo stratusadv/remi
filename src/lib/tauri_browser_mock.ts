@@ -67,6 +67,7 @@ interface MockStore {
     charges: Set<string>
     checkouts_credited: Set<string>
     checkouts_started: Map<string, number>
+    email_change: string | null
     promos_redeemed: Set<string>
     settings: Settings
     endpoints: APIEndpoint[]
@@ -108,6 +109,8 @@ interface PayloadFields {
 
 const ACCOUNT_EMAIL_SAMPLE = 'jordan@example.com'
 const ACCOUNT_NAME_SAMPLE = 'Jordan Lee'
+const ACCOUNT_ONE_TIME_CODE = 'K7QM-4XWD-9HTR'
+const ACCOUNT_ONE_TIME_CODE_REFUSAL = 'api error: That one-time code is not valid.'
 const ACCOUNT_PROMO_CODE = 'WIB2026'
 const ACCOUNT_PROMO_PERSONAL_PATTERN = /^WIB-[2-9A-HJKMNP-TV-Z]{4}-[2-9A-HJKMNP-TV-Z]{4}$/u
 const ACCOUNT_PROMO_PERSONAL_SECONDS = 180_000
@@ -537,6 +540,47 @@ function account_duration_text(seconds: number, rounding: { rounded_up: boolean 
     return `${String(rounded / TENTHS_PER_HOUR)} hours`
 }
 
+function account_email_change(call: CommandCall): null {
+    assert(typeof call === 'object')
+    assert(store.account_status.signed_in)
+
+    const account = store.account
+    const email = text_field(call, 'email').trim()
+
+    assert(account !== null)
+
+    if (!email.includes('@')) throw new Error('api error: Enter a valid email address.')
+
+    if (email.toLowerCase() === account.email.toLowerCase()) {
+        throw new Error('api error: This account already uses that email.')
+    }
+
+    store.email_change = email
+
+    return null
+}
+
+function account_email_change_finish(call: CommandCall): Account {
+    assert(typeof call === 'object')
+    assert(store.account_status.signed_in)
+
+    const account = store.account
+    const code = text_field(call, 'code').trim().toUpperCase()
+    const email = text_field(call, 'email').trim().toLowerCase()
+    const pending = store.email_change
+
+    assert(account !== null)
+
+    if (code !== ACCOUNT_ONE_TIME_CODE) throw new Error(ACCOUNT_ONE_TIME_CODE_REFUSAL)
+    if (pending === null) throw new Error(ACCOUNT_ONE_TIME_CODE_REFUSAL)
+    if (pending.toLowerCase() !== email) throw new Error(ACCOUNT_ONE_TIME_CODE_REFUSAL)
+
+    account.email = pending
+    store.email_change = null
+
+    return structuredClone(account)
+}
+
 function account_promo_redeem(call: CommandCall): Account {
     assert(typeof call === 'object')
     assert(store.account_status.signed_in)
@@ -634,16 +678,51 @@ function account_sign_in(call: CommandCall): Account {
     assert(store.account_status.billing)
 
     const code = text_field(call, 'code').trim()
-    const who = { email: ACCOUNT_EMAIL_SAMPLE, name: ACCOUNT_NAME_SAMPLE }
-    const claim = { code: ACCOUNT_PROMO_CODE, email: who.email }
 
     if (code !== ACCOUNT_SIGN_IN_CODE) {
         throw new Error('config error: That sign-in code is not valid.')
     }
 
+    return account_signed_in_sample()
+}
+
+function account_sign_in_email(call: CommandCall): null {
+    assert(typeof call === 'object')
+    assert(store.account_status.billing)
+
+    const email = text_field(call, 'email').trim()
+
+    if (!email.includes('@')) throw new Error('api error: Enter a valid email address.')
+
+    if (email.toLowerCase() !== ACCOUNT_EMAIL_SAMPLE) {
+        throw new Error('api error: No remi account uses this email.')
+    }
+
+    return null
+}
+
+function account_sign_in_email_finish(call: CommandCall): Account {
+    assert(typeof call === 'object')
+    assert(store.account_status.billing)
+
+    const code = text_field(call, 'code').trim().toUpperCase()
+    const email = text_field(call, 'email').trim().toLowerCase()
+
+    if (code !== ACCOUNT_ONE_TIME_CODE) throw new Error(ACCOUNT_ONE_TIME_CODE_REFUSAL)
+    if (email !== ACCOUNT_EMAIL_SAMPLE) throw new Error(ACCOUNT_ONE_TIME_CODE_REFUSAL)
+
+    return account_signed_in_sample()
+}
+
+function account_signed_in_sample(): Account {
+    const who = { email: ACCOUNT_EMAIL_SAMPLE, name: ACCOUNT_NAME_SAMPLE }
+    const claim = { code: ACCOUNT_PROMO_CODE, email: who.email }
+
     store.account = account_sample(ACCOUNT_PROMO_SECONDS, who)
     store.account_status = { billing: true, signed_in: true }
     store.promos_redeemed.add(account_redemption(claim))
+
+    assert(store.account.email === ACCOUNT_EMAIL_SAMPLE)
 
     return structuredClone(store.account)
 }
@@ -947,12 +1026,20 @@ function commands_account(command: string, call: CommandCall): unknown {
             return store.account === null ? null : ACCOUNT_SIGN_IN_CODE
         case 'account_create':
             return account_create(call)
+        case 'account_email_change':
+            return account_email_change(call)
+        case 'account_email_change_finish':
+            return account_email_change_finish(call)
         case 'account_get':
             return store.account === null ? null : structuredClone(store.account)
         case 'account_promo_redeem':
             return account_promo_redeem(call)
         case 'account_sign_in':
             return account_sign_in(call)
+        case 'account_sign_in_email':
+            return account_sign_in_email(call)
+        case 'account_sign_in_email_finish':
+            return account_sign_in_email_finish(call)
         case 'account_status':
             return { ...store.account_status }
         default:
@@ -1771,6 +1858,7 @@ function store_new(): MockStore {
         charges: new Set<string>(),
         checkouts_credited: new Set<string>(),
         checkouts_started: new Map<string, number>(),
+        email_change: null,
         promos_redeemed: account_redemptions_seed(),
         settings: initial ? { ...SETTINGS_INITIAL } : { ...SEED_SETTINGS },
         endpoints: [...structuredClone(SEED_ENDPOINTS)],

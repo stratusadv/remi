@@ -273,6 +273,11 @@ def test_faults_need_a_rate_and_produce_both_network_fates() -> None:
     with pytest.raises(SimulationBoundsError, match='network_rate must be within'):
         Faults(network_rate=1.5)
 
+    with pytest.raises(SimulationBoundsError, match='database_after_transaction_rate must be'):
+        Faults(database_after_transaction_rate=-0.1)
+
+    assert not Faults(network_rate=0.5).database_enabled
+
     faults = Faults(network_rate=0.5)
     rng = random.Random(11)
     fates = Counter(faults.network_fate(rng) for _ in range(FATE_SAMPLES))
@@ -287,6 +292,28 @@ def test_faults_need_a_rate_and_produce_both_network_fates() -> None:
 
     assert not sendgrid_faulted
     assert stripe_faulted
+
+
+@pytest.mark.django_db(transaction=True)
+def test_database_faults_after_a_transaction_hit_only_statements_once_it_ends() -> None:
+    faults = Faults(database_after_transaction_rate=1.0)
+    installed = database_faults_installed(faults, random.Random(0))
+
+    assert faults.database_enabled
+
+    with installed as tally:
+        before = Account.objects.exists()
+
+        with transaction.atomic():
+            account = create_test_account()
+
+        with pytest.raises(SimulationDatabaseFaultError, match='simulated database fault'):
+            _ = Account.objects.get(pk=account.pk)
+
+    assert not before
+    assert tally.count == 1
+    assert tally.atomic_entered
+    assert Account.objects.filter(pk=account.pk).exists()
 
 
 @pytest.mark.django_db(transaction=True)

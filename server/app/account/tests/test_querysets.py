@@ -16,7 +16,7 @@ def test_token_hash_lookup_refuses_a_digest_of_the_wrong_length() -> None:
     account = create_test_account()
     accepted = Account.objects.by_token_hash('a' * ACCOUNT_TOKEN_HASH_LENGTH)
 
-    assert len(account.token_hash) == ACCOUNT_TOKEN_HASH_LENGTH
+    assert len(account.tokens.get().token_hash) == ACCOUNT_TOKEN_HASH_LENGTH
     assert not accepted.exists()
 
     for length in (0, ACCOUNT_TOKEN_HASH_LENGTH - 1, ACCOUNT_TOKEN_HASH_LENGTH + 1):

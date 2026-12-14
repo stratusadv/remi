@@ -2,7 +2,7 @@
 
 ## Overview
 
-Stratus Advanced Technologies makes remi, a desktop app that turns a recording of a meeting into notes, and runs its website at remirememberthat.com. This policy describes the personal information the app and the website collect, why they collect it, who else receives it, how long it is kept, and how you can see, correct, or delete it. This version took effect on November 19, 2026.
+Stratus Advanced Technologies makes remi, a desktop app that turns a recording of a meeting into notes, and runs its website at remirememberthat.com. This policy describes the personal information the app and the website collect, why they collect it, who else receives it, how long it is kept, and how you can see, correct, or delete it. This version took effect on November 20, 2026.
 
 ## Contact
 
@@ -39,7 +39,11 @@ GitHub hosts the website and the app's downloads, so it receives your IP address
 
 ### Your Account
 
-The welcome screen asks for your name, email address, and province or territory, and for a promo code if you have one, to create your remi account. The province or territory is asked because remi is offered only in Canada. The account holds these details, the campaign of any promo code you redeem, and your balance of transcription hours. The server keeps only a hash of your sign-in code, so the code can't be read back from it.
+The welcome screen asks for your name, email address, and province or territory, and for a promo code if you have one, to create your remi account. The province or territory is asked because remi is offered only in Canada. The account holds these details, the campaign of any promo code you redeem, and your balance of transcription hours. The server keeps only a hash of the sign-in code on each of your computers and of each one-time code it emails you, so no code can be read back from it.
+
+A one-time code you ask for on the welcome screen goes to your email address through Twilio SendGrid, which delivers it without recording whether it is opened or which of its links are clicked.
+
+A change of email on the *Account* tab sends a one-time code to the new address the same way, and the account keeps the new address with a hash of the code until the code is entered. The account then takes the new address in place of the old one, and the old address gets a notice of the change, delivered the same way, that does not name the new address.
 
 ### Purchases
 
@@ -73,7 +77,7 @@ These companies process personal information for remi:
 | GitHub | The host of the website, the app's downloads, and its updates, with servers in the United States and other countries. |
 | Google | The provider of Google Analytics, Google Tag Manager, and Google Fonts for the website, with servers in the United States and other countries. |
 | Stripe | The processor of each purchase, with servers in the United States and other countries. |
-| Twilio SendGrid | The service that delivers the conference offer email, with servers in the United States. |
+| Twilio SendGrid | The service that delivers the conference offer email, the one-time code emails, and the notice of an email change, with servers in the United States. |
 
 Any information stored outside Canada is subject to the laws of the country it is stored in, including access by that country's courts and authorities.
 
@@ -84,6 +88,7 @@ Each kind of information is kept only as long as its purpose needs.
 | Information | Retention |
 |-------------|-----------|
 | Account details | The details are kept while your account is open. When the account closes, your name and email address are deleted. |
+| Email changes | A new address waiting for its code is deleted when the change finishes, when the account asks to change its email again an hour or more later, or when the account closes. |
 | Purchase records | The records are kept for six years after the end of the year of each purchase, as Canadian tax law requires. |
 | Conference offer details | Your name and email address are kept with your code until you ask for them to be deleted. |
 | Recordings, transcripts, and notes | These stay on your computer until you delete them. |

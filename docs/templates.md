@@ -13,6 +13,8 @@ A template is the layout of a document, written in Markdown: the headings you wa
 
 The *AI* button on the toolbar drafts a layout from a description. The *Make default* item in a template's menu picks it for each new recording.
 
+To start a new template from an existing one, press *Duplicate* in its menu, change the copy that opens in the editor, and press *Save*. The original template stays as it was.
+
 ## Example
 
 This template gives one page of decisions, actions, and open questions.

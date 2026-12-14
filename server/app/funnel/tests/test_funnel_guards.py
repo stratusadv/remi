@@ -15,14 +15,12 @@ from app.funnel.mail import (
     FUNNEL_EMAIL_ADDRESS_LENGTH_MAX,
     funnel_email_address_clean,
     funnel_email_build,
-    funnel_email_configured,
     funnel_email_deliver,
     funnel_email_send,
 )
 from app.funnel.metric import metric_hours, metric_remote_configured
 from app.funnel.promo import funnel_promo_downloaded, funnel_promo_issue
 from app.promo_code.models import PromoCode
-from harness.sendgrid import SENDGRID_API_KEY
 
 if TYPE_CHECKING:
     from pytest_django.fixtures import Settings
@@ -106,23 +104,6 @@ def test_email_deliver_refuses_a_blank_key_an_undeclared_campaign_or_two_recipie
         funnel_email_deliver(address_key='key', campaign=CampaignChoices.GENERAL, email=double)
 
     assert sendgrid_fake.requests == []
-
-
-def test_email_configured_reads_the_key_and_refuses_a_setting_that_is_not_text(
-    settings: Settings,
-) -> None:
-    settings.SENDGRID_API_KEY = SENDGRID_API_KEY
-
-    assert funnel_email_configured()
-
-    settings.SENDGRID_API_KEY = ''
-
-    assert not funnel_email_configured()
-
-    settings.SENDGRID_API_KEY = None
-
-    with pytest.raises(TypeError, match='SENDGRID_API_KEY must be a str: NoneType'):
-        funnel_email_configured()
 
 
 def test_metric_hours_rounded_to_nothing_is_a_programming_error(

@@ -21,6 +21,7 @@ import type {
     CheckoutFinished,
     CheckoutSessionID,
     CheckoutStarted,
+    EmailAddress,
     EndpointID,
     EngineID,
     FolderName,
@@ -35,6 +36,7 @@ import type {
     LineCorrection,
     Markdown,
     NotesTemplate,
+    OneTimeCode,
     Person,
     PromoCode,
     RecordID,
@@ -125,6 +127,18 @@ export const ipc = Object.freeze({
 
         return invoke<Account>('account_create', { sign_up })
     },
+    async account_email_change(email: EmailAddress): Promise<void> {
+        assert(typeof email === 'string')
+        assert(email.trim().length > 0)
+
+        return invoke_void('account_email_change', { email })
+    },
+    async account_email_change_finish(email: EmailAddress, code: OneTimeCode): Promise<Account> {
+        assert(email.trim().length > 0)
+        assert(code.trim().length > 0)
+
+        return invoke<Account>('account_email_change_finish', { code, email })
+    },
     account_get: query<Account | null>('account_get'),
     async account_promo_redeem(code: PromoCode): Promise<Account> {
         assert(typeof code === 'string')
@@ -137,6 +151,18 @@ export const ipc = Object.freeze({
         assert(code.trim().length > 0)
 
         return invoke<Account>('account_sign_in', { code })
+    },
+    async account_sign_in_email(email: EmailAddress): Promise<void> {
+        assert(typeof email === 'string')
+        assert(email.trim().length > 0)
+
+        return invoke_void('account_sign_in_email', { email })
+    },
+    async account_sign_in_email_finish(email: EmailAddress, code: OneTimeCode): Promise<Account> {
+        assert(email.trim().length > 0)
+        assert(code.trim().length > 0)
+
+        return invoke<Account>('account_sign_in_email_finish', { code, email })
     },
     account_status: query<AccountStatus>('account_status'),
     app_relaunch: query<undefined>('app_relaunch'),

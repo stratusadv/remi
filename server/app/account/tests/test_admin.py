@@ -228,12 +228,13 @@ def test_account_code_issue_needs_the_change_permission(
     url = reverse(ACCOUNT_CHANGELIST)
     page = client.get(url)
     data = {'action': 'code_issue', 'index': 0, '_selected_action': [account.pk]}
+    digests_before = list(account.tokens.values_list('token_hash', flat=True))
     response = client.post(url, data, follow=True)
 
     assert page.status_code == 200
     assert b'code_issue' not in page.content
     assert response.status_code == 200
-    assert Account.objects.get().token_hash == account.token_hash
+    assert list(account.tokens.values_list('token_hash', flat=True)) == digests_before
 
 
 def test_account_code_issue_refuses_more_than_one_account(admin_client: Client) -> None:

@@ -53,6 +53,15 @@ class AccountCreateSchema(RequestBodySchema):
     region: str
 
 
+class AccountEmailChangeFinishSchema(RequestBodySchema):
+    code: str
+    email: str
+
+
+class AccountEmailChangeSchema(RequestBodySchema):
+    email: str
+
+
 class AccountOfferSchema(Schema):
     currency: str
     hours: int
@@ -140,7 +149,7 @@ class AccountSchema(Schema):
         return client.publishable_key()
 
 
-class AccountCreatedSchema(Schema):
+class AccountSignedInSchema(Schema):
     account: AccountSchema
     token: str
 
@@ -177,3 +186,12 @@ class QuestionStartedSchema(Schema):
     notice: str
     question_id: int | None
     wait_seconds: int
+
+
+class SignInFinishSchema(RequestBodySchema):
+    code: str
+    email: str
+
+
+class SignInStartSchema(RequestBodySchema):
+    email: str

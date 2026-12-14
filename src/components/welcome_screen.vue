@@ -1,11 +1,24 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, useTemplateRef, watch } from 'vue'
+import {
+    computed,
+    nextTick,
+    onBeforeUnmount,
+    onMounted,
+    reactive,
+    ref,
+    shallowRef,
+    useId,
+    useTemplateRef,
+    watch,
+} from 'vue'
 import { use_account } from '../composables/use_account'
 import { use_dialog } from '../composables/use_dialog'
+import { use_pipeline } from '../composables/use_pipeline'
 import { assert } from '../lib/assert'
 import { error_shown } from '../lib/errors'
 import { REGIONS_CANADA, region_is_known } from '../lib/regions'
 import ClearableInput from './clearable_input.vue'
+import EmailField from './email_field.vue'
 import NoticeBanner from './notice_banner.vue'
 import PrivacyLink from './privacy_link.vue'
 import RemiMark from './remi_mark.vue'
@@ -13,32 +26,86 @@ import StratusCredit from './stratus_credit.vue'
 import type { AccountSignUp } from '../types'
 
 
-type WelcomeStep = 'sign_in' | 'sign_up'
+type WelcomeStep = 'email' | 'email_code' | 'sign_in' | 'sign_up'
 
+interface StepLink {
+    label: string
+    target: WelcomeStep
+}
+
+const HINT_EMAIL = 'We\'ll email you a one-time code.'
+const HINT_SIGN_IN = 'Enter the sign-in code for your account.'
 const ICON_ARROW = 'M5 12h14M13 6l6 6-6 6'
+const LABEL_EMAIL_CHANGE = 'Change email'
 const MESSAGE_WELCOME = 'Your account is ready. Buy hours to start transcribing.'
 
 const STEP_ACTIONS: Readonly<Record<WelcomeStep, string>> = Object.freeze({
+    email: 'Email me a code',
+    email_code: 'Sign in',
     sign_in: 'Sign in',
     sign_up: 'Get started',
 })
 
 const STEP_ACTIONS_BUSY: Readonly<Record<WelcomeStep, string>> = Object.freeze({
+    email: 'Sending…',
+    email_code: 'Signing in…',
     sign_in: 'Signing in…',
     sign_up: 'Setting up…',
 })
 
-const { balance_text, create: account_create, sign_in: account_sign_in } = use_account()
+const STEP_LINKS: Readonly<Record<WelcomeStep, StepLink | null>> = Object.freeze({
+    email: { label: 'Use a sign-in code instead', target: 'sign_in' },
+    email_code: { label: 'Send another code', target: 'email' },
+    sign_in: { label: 'Email me a one-time code', target: 'email' },
+    sign_up: null,
+})
+
+const {
+    account,
+    balance_text,
+    create: account_create,
+    sign_in: account_sign_in,
+    sign_in_email: account_sign_in_email,
+    sign_in_email_finish: account_sign_in_email_finish,
+} = use_account()
+
 const { message: dialog_message } = use_dialog()
+const { view_intent_open } = use_pipeline()
+const body_element = useTemplateRef<HTMLElement>('body_element')
+const body_height_sign_up = ref(0)
+const body_offset = ref('0px')
+const email_id = useId()
+const email_draft = ref('')
+const email_sent = ref('')
+const layout_observer = shallowRef<ResizeObserver | null>(null)
+const one_time_code_draft = ref('')
 const problem = ref<string | null>(null)
 const side_element = useTemplateRef<HTMLElement>('side_element')
 const sign_in_draft = ref('')
 const sign_up_draft = reactive<AccountSignUp>({ email: '', name: '', promo_code: '', region: '' })
 const step = ref<WelcomeStep>('sign_up')
+const step_link = computed(() => STEP_LINKS[step.value])
 const submitting = ref(false)
+
+const step_hint = computed(() => {
+    switch (step.value) {
+        case 'email':
+            return HINT_EMAIL
+        case 'email_code':
+            return `We sent a code to ${email_sent.value}.`
+        case 'sign_in':
+            return HINT_SIGN_IN
+        case 'sign_up':
+            return ''
+    }
+})
 
 const ready = computed(() => {
     switch (step.value) {
+        case 'email':
+            return email_draft.value.trim() !== ''
+        case 'email_code':
+            return one_time_code_draft.value.trim() !== ''
         case 'sign_in':
             return sign_in_draft.value.trim() !== ''
         case 'sign_up':
@@ -47,6 +114,23 @@ const ready = computed(() => {
 })
 
 
+onMounted(() => {
+    const side = side_element.value
+    const body = body_element.value
+
+    assert(side !== null)
+    assert(body !== null)
+
+    layout_observer.value = new ResizeObserver(layout_measure)
+    layout_observer.value.observe(side)
+    layout_observer.value.observe(body)
+})
+
+onBeforeUnmount(() => {
+    layout_observer.value?.disconnect()
+    layout_observer.value = null
+})
+
 watch(problem, (shown) => {
     assert(shown === null || shown.length > 0)
 
@@ -54,6 +138,53 @@ watch(problem, (shown) => {
 
     void nextTick(problem_reveal)
 })
+
+function email_change_open(): void {
+    assert(account.value !== null)
+
+    view_intent_open('settings_account')
+}
+
+async function email_submit(): Promise<void> {
+    const email = email_draft.value.trim()
+
+    assert(step.value === 'email')
+    assert(submitting.value)
+    assert(email.length > 0)
+
+    return account_sign_in_email(email).then(() => {
+        email_submitted(email)
+    })
+}
+
+function email_submitted(email: string): void {
+    assert(step.value === 'email')
+    assert(email.length > 0)
+
+    email_sent.value = email
+    one_time_code_draft.value = ''
+    step.value = 'email_code'
+}
+
+function layout_measure(): void {
+    const side = side_element.value
+    const body = body_element.value
+
+    if (side === null || body === null) return
+
+    if (step.value === 'sign_up' && problem.value === null) {
+        body_height_sign_up.value = body.offsetHeight
+    }
+
+    const style = getComputedStyle(side)
+    const padding = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom)
+    const room = side.clientHeight - padding
+    const offset = Math.max(0, Math.floor((room - body_height_sign_up.value) / 2))
+
+    assert(Number.isFinite(offset))
+
+    body_offset.value = `${String(offset)}px`
+}
 
 function problem_reveal(): void {
     const side = side_element.value
@@ -64,12 +195,7 @@ function problem_reveal(): void {
 }
 
 function sign_in_toggle(): void {
-    const step_previous = step.value
-
-    problem.value = null
-    step.value = step.value === 'sign_in' ? 'sign_up' : 'sign_in'
-
-    assert(step.value !== step_previous)
+    step_go(step.value === 'sign_up' ? 'sign_in' : 'sign_up')
 }
 
 function sign_up_ready(): boolean {
@@ -106,6 +232,22 @@ function sign_up_trimmed(): AccountSignUp {
     }
 }
 
+function step_go(target: WelcomeStep): void {
+    assert(target !== step.value)
+    assert(!submitting.value)
+
+    problem.value = null
+    step.value = target
+}
+
+function step_link_follow(): void {
+    const link = step_link.value
+
+    assert(link !== null)
+
+    step_go(link.target)
+}
+
 async function submit(): Promise<void> {
     if (!ready.value) return
     if (submitting.value) return
@@ -127,6 +269,12 @@ async function submit_step(): Promise<void> {
     assert(problem.value === null)
 
     switch (step.value) {
+        case 'email':
+            return email_submit()
+        case 'email_code':
+            assert(email_sent.value !== '')
+
+            return account_sign_in_email_finish(email_sent.value, one_time_code_draft.value)
         case 'sign_in':
             assert(sign_in_draft.value.trim().length > 0)
 
@@ -139,12 +287,17 @@ async function submit_step(): Promise<void> {
 async function welcome_show(promo_code: string): Promise<void> {
     assert(promo_code === promo_code.trim())
     assert(balance_text.value !== '')
+    assert(account.value !== null)
 
     const applied = `Your promo code ${promo_code} has been applied.`
     const balance = `You have ${balance_text.value} of transcription to start.`
-    const text = promo_code === '' ? MESSAGE_WELCOME : `${applied} ${balance}`
+    const greeting = promo_code === '' ? MESSAGE_WELCOME : `${applied} ${balance}`
+    const email = account.value.email
+    const recovery = `If you lose this computer, remi emails a one-time code to ${email}.`
+    const action = { label: LABEL_EMAIL_CHANGE, run: email_change_open }
+    const text = `${greeting}\n\n${recovery}`
 
-    return dialog_message(text, { kind: 'success', title: 'Welcome to remi' })
+    return dialog_message(text, { action, kind: 'success', title: 'Welcome to remi' })
 }
 </script>
 
@@ -159,7 +312,7 @@ async function welcome_show(promo_code: string): Promise<void> {
                 <i />
                 <i />
             </div>
-            <div class="welcome-body">
+            <div ref="body_element" class="welcome-body">
                 <RemiMark class="welcome-mark" />
                 <p class="eyebrow welcome-eyebrow">Private meeting notes</p>
                 <h1 class="welcome-title">
@@ -169,8 +322,8 @@ async function welcome_show(promo_code: string): Promise<void> {
                     Enter your name, email, and province or territory to start. A promo code adds
                     free hours.
                 </p>
-                <p v-else class="welcome-text">
-                    Enter the sign-in code for your account.
+                <p v-else class="welcome-text welcome-hint" role="status" :title="step_hint">
+                    {{ step_hint }}
                 </p>
 
                 <form class="welcome-form" @submit.prevent="submit">
@@ -184,16 +337,14 @@ async function welcome_show(promo_code: string): Promise<void> {
                                 autocomplete="name"
                             />
                         </label>
-                        <label class="welcome-field">
-                            <span class="welcome-label">Email</span>
-                            <ClearableInput
+                        <div class="welcome-field">
+                            <label class="welcome-label" :for="email_id">Email</label>
+                            <EmailField
+                                :id="email_id"
                                 v-model="sign_up_draft.email"
                                 class="welcome-input"
-                                type="email"
-                                spellcheck="false"
-                                autocomplete="email"
                             />
-                        </label>
+                        </div>
                         <label class="welcome-field">
                             <span class="welcome-label">Province or territory</span>
                             <select
@@ -221,7 +372,7 @@ async function welcome_show(promo_code: string): Promise<void> {
                             />
                         </label>
                     </template>
-                    <template v-else>
+                    <template v-else-if="step === 'sign_in'">
                         <label class="welcome-field">
                             <span class="welcome-label">Sign-in code</span>
                             <ClearableInput
@@ -230,6 +381,28 @@ async function welcome_show(promo_code: string): Promise<void> {
                                 type="password"
                                 spellcheck="false"
                                 autocomplete="off"
+                            />
+                        </label>
+                    </template>
+                    <template v-else-if="step === 'email'">
+                        <div class="welcome-field">
+                            <label class="welcome-label" :for="email_id">Email</label>
+                            <EmailField
+                                :id="email_id"
+                                v-model="email_draft"
+                                class="welcome-input"
+                            />
+                        </div>
+                    </template>
+                    <template v-else>
+                        <label class="welcome-field">
+                            <span class="welcome-label">One-time code</span>
+                            <ClearableInput
+                                v-model="one_time_code_draft"
+                                class="welcome-input"
+                                type="text"
+                                spellcheck="false"
+                                autocomplete="one-time-code"
                             />
                         </label>
                     </template>
@@ -254,8 +427,23 @@ async function welcome_show(promo_code: string): Promise<void> {
                     </button>
                 </form>
 
-                <button type="button" class="welcome-switch" @click="sign_in_toggle">
-                    {{ step === 'sign_in' ? 'Create an account instead' : 'Have a sign-in code?' }}
+                <button
+                    v-if="step_link !== null"
+                    type="button"
+                    class="welcome-link"
+                    :disabled="submitting"
+                    @click="step_link_follow"
+                >
+                    {{ step_link.label }}
+                </button>
+
+                <button
+                    type="button"
+                    class="welcome-switch"
+                    :disabled="submitting"
+                    @click="sign_in_toggle"
+                >
+                    {{ step === 'sign_up' ? 'Have a sign-in code?' : 'Create an account instead' }}
                 </button>
 
                 <NoticeBanner
@@ -270,6 +458,7 @@ async function welcome_show(promo_code: string): Promise<void> {
 
         <footer class="welcome-art">
             <StratusCredit class="footer-credit" />
+            <span class="welcome-art-divider" aria-hidden="true" />
             <PrivacyLink class="footer-credit" />
         </footer>
     </section>
@@ -287,7 +476,7 @@ async function welcome_show(promo_code: string): Promise<void> {
     position: relative;
     isolation: isolate;
     display: grid;
-    place-items: center;
+    place-items: start center;
     padding: 2rem 1.25rem;
     overflow-y: auto;
 }
@@ -351,10 +540,16 @@ async function welcome_show(promo_code: string): Promise<void> {
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 2.5rem;
+    gap: 1.25rem;
     height: 3rem;
     border-top: 1px solid var(--color-border);
     background: var(--color-panel);
+}
+
+.welcome-art-divider {
+    width: 1px;
+    height: 1rem;
+    background: var(--color-border-strong);
 }
 
 .welcome-mark {
@@ -368,6 +563,7 @@ async function welcome_show(promo_code: string): Promise<void> {
     justify-items: start;
     width: 100%;
     max-width: 22rem;
+    margin-top: v-bind(body_offset);
 }
 
 .welcome-title {
@@ -386,9 +582,19 @@ async function welcome_show(promo_code: string): Promise<void> {
 }
 
 .welcome-text {
+    min-height: 3em;
     margin: 0.625rem 0 0;
     color: var(--color-content-muted);
     font-size: 0.9375rem;
+    line-height: 1.5;
+}
+
+.welcome-hint {
+    width: 100%;
+    min-height: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .welcome-form {
@@ -401,6 +607,10 @@ async function welcome_show(promo_code: string): Promise<void> {
 .welcome-field {
     display: grid;
     gap: 0.25rem;
+}
+
+.welcome-form :deep(.email-suggestion) {
+    margin-bottom: -0.5rem;
 }
 
 .welcome-label {
@@ -462,6 +672,7 @@ async function welcome_show(promo_code: string): Promise<void> {
     height: 1rem;
 }
 
+.welcome-link,
 .welcome-switch {
     margin-top: 1.25rem;
     padding: 0;
@@ -473,8 +684,13 @@ async function welcome_show(promo_code: string): Promise<void> {
     transition: color 140ms ease;
 }
 
+.welcome-link:hover,
 .welcome-switch:hover {
     color: var(--color-content-strong);
+}
+
+.welcome-link + .welcome-switch {
+    margin-top: 0.5rem;
 }
 
 .welcome-problem {
@@ -550,11 +766,16 @@ async function welcome_show(promo_code: string): Promise<void> {
 
     .welcome-form {
         gap: 0.75rem;
-        margin-top: 1.25rem;
+        margin-top: 1rem;
     }
 
+    .welcome-form :deep(.email-suggestion) {
+        margin-bottom: -0.25rem;
+    }
+
+    .welcome-link,
     .welcome-switch {
-        margin-top: 1rem;
+        margin-top: 0.75rem;
     }
 }
 </style>

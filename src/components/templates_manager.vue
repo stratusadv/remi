@@ -8,6 +8,7 @@ import { use_settings } from '../composables/use_settings'
 import { use_shortcuts } from '../composables/use_shortcuts'
 import { assert } from '../lib/assert'
 import { error_dialog_sentence_show, error_dialog_show } from '../lib/errors'
+import { TEMPLATE_NAME_CHARS_MAX, template_name_copy } from '../lib/notes_templates'
 import InfoHint from './info_hint.vue'
 import MonogramTile from './monogram_tile.vue'
 import NoticeBanner from './notice_banner.vue'
@@ -99,6 +100,13 @@ async function delete_click(template: NotesTemplate): Promise<void> {
         })
 }
 
+function duplicate_click(template: NotesTemplate): void {
+    assert(template.id.length > 0)
+    assert(edit.value === null)
+
+    edit.value = { template: template_copy(template) }
+}
+
 function edit_click(template: NotesTemplate): void {
     assert(template.id.length > 0)
     assert(edit.value === null)
@@ -127,6 +135,7 @@ function menu_items_for(template: NotesTemplate): MenuItem[] {
     }
 
     items.push({ id: 'edit', label: 'Edit', icon: 'edit' })
+    items.push({ id: 'duplicate', label: 'Duplicate', icon: 'copy' })
     items.push({ id: 'delete', label: 'Delete', icon: 'delete', danger: true })
 
     return items
@@ -134,13 +143,19 @@ function menu_items_for(template: NotesTemplate): MenuItem[] {
 
 async function menu_select(template: NotesTemplate, id: string): Promise<void> {
     assert(template.id.length > 0)
-    assert(id === 'default' || id === 'edit' || id === 'delete')
+    assert(id === 'default' || id === 'edit' || id === 'duplicate' || id === 'delete')
     assert(edit.value === null)
 
     if (id === 'default') return default_set(template.id)
 
     if (id === 'edit') {
         edit_click(template)
+
+        return
+    }
+
+    if (id === 'duplicate') {
+        duplicate_click(template)
 
         return
     }
@@ -170,6 +185,25 @@ function template_context_menu(event: MouseEvent, template: NotesTemplate): void
     assert(edit.value === null)
 
     context_menu_open(event, menu_items_for(template), menu_select.bind(undefined, template))
+}
+
+function template_copy(source: NotesTemplate): NotesTemplate {
+    assert(source.id.length > 0)
+    assert(templates.value.some((known) => known.id === source.id))
+
+    const names = templates.value.map((known) => known.name)
+
+    const template: NotesTemplate = {
+        ...template_new(),
+        name: template_name_copy(source.name, names),
+        description: source.description,
+        instructions: source.instructions,
+    }
+
+    assert(template.id !== source.id)
+    assert(template.name !== source.name)
+
+    return template
 }
 
 function template_new(): NotesTemplate {
@@ -217,7 +251,7 @@ use_shortcuts({ escape: cancel_click })
                     v-model="edit.template.name"
                     type="search"
                     class="input"
-                    maxlength="120"
+                    :maxlength="TEMPLATE_NAME_CHARS_MAX"
                     placeholder="e.g. Meeting notes"
                 >
             </div>

@@ -44,7 +44,7 @@ DATABASES = {
         'NAME': os.environ.get('REMI_WORLD_DATABASE_NAME', WORLD_DATABASE_NAME),
         'OPTIONS': DATABASE_OPTIONS,
         'PASSWORD': 'remi',
-        'PORT': '55432',
+        'PORT': '15432',
         'USER': 'remi',
     },
 }

@@ -7,11 +7,21 @@ import { assert } from '../lib/assert'
 import { transition_leave_inert } from '../lib/transition'
 
 
-const { current, input, close } = use_dialog()
+const { current, input, close, action_run } = use_dialog()
 const { menu } = use_context_menu()
 const input_element = useTemplateRef<HTMLInputElement>('input_element')
 const covered = use_modal('host', () => current.value !== null)
 
+
+function button_targeted(event: KeyboardEvent): boolean {
+    assert(event.type === 'keydown')
+
+    const target = event.target
+
+    if (!(target instanceof HTMLButtonElement)) return false
+
+    return target.closest('.app-dialog') !== null
+}
 
 function input_focus(): void {
     const field = input_element.value
@@ -52,11 +62,14 @@ function on_keydown(event: KeyboardEvent): void {
         return
     }
 
-    if (event.key === 'Enter') {
-        event.preventDefault()
-        event.stopPropagation()
-        close(true)
-    }
+    if (event.key !== 'Enter') return
+
+    event.stopPropagation()
+
+    if (button_targeted(event)) return
+
+    event.preventDefault()
+    close(true)
 }
 
 onMounted(() => {
@@ -187,6 +200,14 @@ watch(current, (next) => {
                         :aria-label="current.message"
                     >
                     <div class="app-dialog-actions">
+                        <button
+                            v-if="current.action"
+                            type="button"
+                            class="btn-default"
+                            @click="action_run"
+                        >
+                            {{ current.action.label }}
+                        </button>
                         <button
                             v-if="current.cancel_label"
                             type="button"

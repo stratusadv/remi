@@ -28,7 +28,7 @@ import {
 } from './world'
 import type { ChildProcess } from 'node:child_process'
 import type { Session, Target } from './driver'
-import type { StripeSession, Totals } from './world'
+import type { SendgridMessage, StripeSession, Totals } from './world'
 
 
 interface Journey {
@@ -37,6 +37,11 @@ interface Journey {
     driver: ChildProcess | null
     scratch: string
     session: Session | null
+}
+
+interface Mail {
+    address: string
+    subject: string
 }
 
 const ANSWER_FRAGMENT = /Morgan agreed to send the budget/u
@@ -51,7 +56,10 @@ const BALANCE_AFTER_QUOTE = '59.9 hours'
 const BURST_SAMPLES = 12_000
 const DIALOG_MESSAGE = '.app-dialog-message'
 const DIALOG_OK = '.app-dialog-actions .btn-primary'
+const EMAIL_CHANGE_SUBJECT = 'Confirm your new remi email'
+const EMAIL_CHANGED_SUBJECT = 'Your remi email was changed'
 const GAP_SAMPLES = 4_000
+const ONE_TIME_CODE_PATTERN = /\b[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){2}\b/gu
 const PCM_PEAK = 9_000
 const POSITION_X = 'x'
 const POSITION_Y = 'y'
@@ -62,6 +70,7 @@ const SAMPLE_BYTES = 2
 const SCRIPT_EMIT = 'return window.__TAURI_INTERNALS__.invoke("plugin:event|emit", arguments[0])'
 const SECONDS_PER_HOUR = 3600
 const TITLE_ASK = 'answers a question about the meeting'
+const TITLE_EMAIL_CHANGE = 'moves the account to a new email with a code sent there'
 const TITLE_PORTAL = 'lands each step of the journey in the portal under its reference'
 const TITLE_PURCHASE = 'buys the hours typed on the card through the payment form'
 const TITLE_SIGN_UP = 'signs up with the code emailed by the conference page'
@@ -133,6 +142,7 @@ test.describe.serial('the real app against the live server and portal', () => {
     test(TITLE_TRANSCRIBE, journey_transcribe.bind(null, journey))
     test(TITLE_PURCHASE, journey_purchase.bind(null, journey))
     test(TITLE_ASK, journey_ask.bind(null, journey))
+    test(TITLE_EMAIL_CHANGE, journey_email_change.bind(null, journey))
     test(TITLE_PORTAL, journey_portal.bind(null, journey))
 })
 
@@ -158,7 +168,9 @@ function button_named(name: string): Target {
     assert(name.length > 0)
     assert(!name.includes('"'))
 
-    return xpath(`//button[normalize-space(.)="${name}"]`)
+    const label = `span[not(contains(@class, "invisible")) and normalize-space(.)="${name}"]`
+
+    return xpath(`//button[normalize-space(.)="${name}" or .//${label}]`)
 }
 
 async function code_emailed(address: string): Promise<string> {
@@ -200,7 +212,10 @@ function field_named(label: string): Target {
     assert(label.length > 0)
     assert(!label.includes('"'))
 
-    return xpath(`//label[.//span[normalize-space(.)="${label}"]]//input`)
+    const wrapped = `ancestor::label[.//span[normalize-space(.)="${label}"]]`
+    const pointed = `@id = //label[normalize-space(.)="${label}"]/@for`
+
+    return xpath(`//input[${wrapped} or ${pointed}]`)
 }
 
 async function journey_ask(journey: Readonly<Journey>): Promise<void> {
@@ -228,6 +243,32 @@ async function journey_close(journey: Readonly<Journey>): Promise<void> {
 
         if (scratch !== '') rmSync(scratch, { force: true, recursive: true })
     }
+}
+
+async function journey_email_change(journey: Readonly<Journey>): Promise<void> {
+    assert(journey.driver?.exitCode === null, 'the tauri-driver exited')
+
+    const session = session_current(journey)
+    const moved = address_unique('moved')
+
+    await click(session, xpath('//aside//button[normalize-space(.)="Settings"]'))
+    await click(session, xpath('//button[@role="tab"][normalize-space(.)="Account"]'))
+    await type(session, css('input[placeholder="New email address"]'), moved)
+    await click(session, button_named('Send code'))
+
+    const code = await one_time_code_emailed(moved)
+
+    await type(session, css('input[autocomplete="one-time-code"]'), code)
+    await click(session, button_named('Change email'))
+    await text_wait(session, css('.email-suggestion'), `Your email is now ${moved}.`)
+    await text_wait(session, xpath('//p[starts-with(normalize-space(.), "Signed in as")]'), moved)
+
+    const mail_changed = { address: journey.address, subject: EMAIL_CHANGED_SUBJECT }
+    const notices = await messages_with(mail_changed)
+
+    expect(notices).toHaveLength(1)
+    expect(notices.every((notice) => !notice.text.includes(moved))).toBe(true)
+    expect(notices.every((notice) => !notice.html.includes(moved))).toBe(true)
 }
 
 async function journey_portal(journey: Readonly<Journey>): Promise<void> {
@@ -322,6 +363,34 @@ async function journey_transcribe(journey: Readonly<Journey>): Promise<void> {
     await text_wait(session, css('.sidebar-balance-text'), '49.9 hours left')
 }
 
+async function messages_with(mail: Mail): Promise<SendgridMessage[]> {
+    assert(mail.address.includes('@'))
+    assert(mail.subject.length > 0)
+
+    await expect.poll(async () => subjects_to(mail.address)).toContain(mail.subject)
+
+    const messages = await messages_to(mail.address)
+
+    return messages.filter((message) => message.subject === mail.subject)
+}
+
+async function one_time_code_emailed(address: string): Promise<string> {
+    assert(address.includes('@'))
+    assert(address === address.trim())
+
+    const [message, ...others] = await messages_with({ address, subject: EMAIL_CHANGE_SUBJECT })
+
+    assert(message !== undefined)
+    assert(others.length === 0, `${String(others.length + 1)} codes went to ${address}`)
+
+    const [code, ...extra] = message.text.match(ONE_TIME_CODE_PATTERN) ?? []
+
+    assert(code !== undefined, 'the email carries no one-time code')
+    assert(extra.length === 0, 'the email carries more than one one-time code')
+
+    return code
+}
+
 function region_named(name: string): Target {
     assert(name.length > 0)
     assert(!name.includes('"'))
@@ -340,6 +409,15 @@ function scratch_create(): string {
     assert(existsSync(join(scratch, 'config')))
 
     return scratch
+}
+
+async function subjects_to(address: string): Promise<string[]> {
+    assert(address.includes('@'))
+    assert(address === address.trim())
+
+    const messages = await messages_to(address)
+
+    return messages.map((message) => message.subject)
 }
 
 function session_current(journey: Readonly<Journey>): Session {

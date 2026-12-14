@@ -392,6 +392,116 @@ describe('create, sign_in, and promo_redeem', () => {
     })
 })
 
+describe('sign_in_email and sign_in_email_finish', () => {
+    it('asks for a code without the space around the email and stays signed out', async () => {
+        account_state.status.value = { billing: true, signed_in: false }
+
+        await account_state.sign_in_email('  avery@example.com\n')
+
+        expect(ipc.account_sign_in_email).toHaveBeenCalledWith('avery@example.com')
+        expect(account_state.status.value).toEqual({ billing: true, signed_in: false })
+        expect(account_state.account.value).toBeNull()
+    })
+
+    it('signs the copy in with the account an emailed code finishes', async () => {
+        account_state.status.value = { billing: true, signed_in: false }
+        vi.mocked(ipc.account_sign_in_email_finish).mockResolvedValue(account_with(5400))
+
+        await account_state.sign_in_email_finish(' avery@example.com ', ' k7qm-4xwd-9htr\t')
+
+        expect(ipc.account_sign_in_email_finish).toHaveBeenCalledWith(
+            'avery@example.com',
+            'k7qm-4xwd-9htr',
+        )
+
+        expect(account_state.status.value).toEqual({ billing: true, signed_in: true })
+        expect(account_state.balance_text.value).toBe('1.5 hours')
+    })
+
+    it('keeps the copy signed out when the server refuses the code', async () => {
+        const refused = new Error('api error: That one-time code is not valid.')
+
+        account_state.status.value = { billing: true, signed_in: false }
+        vi.mocked(ipc.account_sign_in_email_finish).mockRejectedValue(refused)
+
+        const finishing = account_state.sign_in_email_finish('avery@example.com', 'ZZZZ-ZZZZ-ZZZZ')
+
+        await expect(finishing).rejects.toThrow('That one-time code is not valid.')
+
+        expect(account_state.status.value.signed_in).toBe(false)
+        expect(account_state.account.value).toBeNull()
+    })
+
+    it('refuses either step on a build without billing and sends nothing', async () => {
+        const sending = account_state.sign_in_email('avery@example.com')
+        const finishing = account_state.sign_in_email_finish('avery@example.com', 'K7QM-4XWD-9HTR')
+
+        await expect(sending).rejects.toThrow(MESSAGE_ASSERTION)
+        await expect(finishing).rejects.toThrow(MESSAGE_ASSERTION)
+
+        expect(ipc.account_sign_in_email).not.toHaveBeenCalled()
+        expect(ipc.account_sign_in_email_finish).not.toHaveBeenCalled()
+    })
+})
+
+describe('email_change and email_change_finish', () => {
+    it('asks for a code at the new address without the space around it', async () => {
+        account_state.status.value = { billing: true, signed_in: true }
+        account_state.account.value = account_with(5400)
+
+        await account_state.email_change('  morgan@example.com\n')
+
+        expect(ipc.account_email_change).toHaveBeenCalledWith('morgan@example.com')
+        expect(account_state.account.value.email).toBe('avery@example.com')
+    })
+
+    it('loads the account the server returns once the code is entered', async () => {
+        const moved = { ...account_with(5400), email: 'morgan@example.com' }
+
+        account_state.status.value = { billing: true, signed_in: true }
+        account_state.account.value = account_with(5400)
+        vi.mocked(ipc.account_email_change_finish).mockResolvedValue(moved)
+
+        await account_state.email_change_finish(' morgan@example.com ', ' k7qm-4xwd-9htr\t')
+
+        expect(ipc.account_email_change_finish).toHaveBeenCalledWith(
+            'morgan@example.com',
+            'k7qm-4xwd-9htr',
+        )
+
+        expect(account_state.account.value).toEqual(moved)
+        expect(account_state.status.value).toEqual({ billing: true, signed_in: true })
+    })
+
+    it('keeps the account and its email when the server refuses the code', async () => {
+        const refused = new Error('api error: That one-time code is not valid.')
+
+        account_state.status.value = { billing: true, signed_in: true }
+        account_state.account.value = account_with(5400)
+        vi.mocked(ipc.account_email_change_finish).mockRejectedValue(refused)
+
+        const finishing = account_state.email_change_finish('morgan@example.com', 'ZZZZ-ZZZZ-ZZZZ')
+
+        await expect(finishing).rejects.toThrow('That one-time code is not valid.')
+
+        expect(account_state.account.value).toEqual(account_with(5400))
+        expect(account_state.status.value.signed_in).toBe(true)
+    })
+
+    it('refuses either step for a copy that is not signed in and sends nothing', async () => {
+        account_state.status.value = { billing: true, signed_in: false }
+
+        const sending = account_state.email_change('morgan@example.com')
+        const finishing = account_state.email_change_finish('morgan@example.com', 'K7QM-4XWD-9HTR')
+
+        await expect(sending).rejects.toThrow(MESSAGE_ASSERTION)
+        await expect(finishing).rejects.toThrow(MESSAGE_ASSERTION)
+
+        expect(ipc.account_email_change).not.toHaveBeenCalled()
+        expect(ipc.account_email_change_finish).not.toHaveBeenCalled()
+    })
+})
+
 describe('checkout', () => {
     it('refuses to start a checkout for a copy that is not signed in', async () => {
         account_state.status.value = { billing: true, signed_in: false }

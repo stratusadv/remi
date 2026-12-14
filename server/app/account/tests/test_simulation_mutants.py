@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from functools import partialmethod
 from types import SimpleNamespace
 from typing_extensions import TYPE_CHECKING
 
@@ -13,7 +14,10 @@ from app.account.ledger.services.factory_service import (
     _metadata_integer,
 )
 from app.account.question import pace
+from app.account.services import email_service, sign_in_service
+from app.account.services.email_service import AccountEmailService
 from app.account.services.processor_service import AccountProcessorService
+from app.account.sign_in.querysets import AccountOneTimeCodeQuerySet
 from app.account.tests.simulation_engine import RemiSimulation
 from app.account.tests.simulation_scenarios import (
     FAULTS_DATABASE,
@@ -34,12 +38,33 @@ if TYPE_CHECKING:
 
     import stripe
 
+    from app.account.models import Account
     from app.account.tests.simulation_engine import RemiWorld
 
 
-SEEDS_TRIED_MAX = 12
+ONE_TIME_CODE_HOUR_COUNT_ENDLESS = 1_000_000
+ONE_TIME_CODE_LIFETIME_SECONDS_ENDLESS = 3_650 * 86_400
+SEEDS_TRIED_MAX = 40
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.simulation]
+
+
+def _change_finish_keeping_codes(
+    service: AccountEmailService,
+    *,
+    code: str,
+    email: str,
+    monkeypatch: pytest.MonkeyPatch,
+    change_finish: Callable[..., Account],
+) -> Account:
+    assert isinstance(service, AccountEmailService)
+    assert isinstance(code, str)
+    assert isinstance(email, str)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(AccountOneTimeCodeQuerySet, 'delete', _delete_nothing)
+
+        return change_finish(service, code=code, email=email)
 
 
 def _charge_without_idempotency(
@@ -65,6 +90,12 @@ def _charge_without_idempotency(
             job_id=job_id,
             seconds=seconds,
         )
+
+
+def _delete_nothing(queryset: AccountOneTimeCodeQuerySet) -> tuple[int, dict[str, int]]:
+    assert isinstance(queryset, AccountOneTimeCodeQuerySet)
+
+    return 0, {}
 
 
 def _locked_not(queryset: BaseQuerySet) -> BaseQuerySet:
@@ -233,3 +264,78 @@ def test_simulation_catches_writes_that_skip_the_account_lock(
 
     assert failure.seed < SEEDS_TRIED_MAX
     assert 'serial order' in str(failure) or 'concurrent actors raised' in str(failure)
+
+
+def test_simulation_catches_a_one_time_code_that_never_expires(
+    monkeypatch: pytest.MonkeyPatch,
+    world: RemiWorld,
+) -> None:
+    lifetime_seconds = ONE_TIME_CODE_LIFETIME_SECONDS_ENDLESS
+
+    monkeypatch.setattr(sign_in_service, 'ONE_TIME_CODE_LIFETIME_SECONDS', lifetime_seconds)
+
+    failure = _caught(world, monkeypatch, _sequential)
+
+    assert failure.seed < SEEDS_TRIED_MAX
+    assert 'sign-in finish' in str(failure)
+
+
+def test_simulation_catches_one_time_codes_sent_past_the_hourly_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    world: RemiWorld,
+) -> None:
+    count_max = ONE_TIME_CODE_HOUR_COUNT_ENDLESS
+
+    monkeypatch.setattr(sign_in_service, 'ONE_TIME_CODE_HOUR_COUNT_MAX', count_max)
+
+    failure = _caught(world, monkeypatch, _sequential)
+
+    assert failure.seed < SEEDS_TRIED_MAX
+    assert 'sign-in email' in str(failure)
+
+
+def test_simulation_catches_an_email_change_code_that_never_expires(
+    monkeypatch: pytest.MonkeyPatch,
+    world: RemiWorld,
+) -> None:
+    lifetime_seconds = ONE_TIME_CODE_LIFETIME_SECONDS_ENDLESS
+
+    monkeypatch.setattr(email_service, 'ONE_TIME_CODE_LIFETIME_SECONDS', lifetime_seconds)
+
+    failure = _caught(world, monkeypatch, _sequential)
+
+    assert failure.seed < SEEDS_TRIED_MAX
+    assert 'email change finish' in str(failure)
+
+
+def test_simulation_catches_email_change_codes_sent_past_the_hourly_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    world: RemiWorld,
+) -> None:
+    count_max = ONE_TIME_CODE_HOUR_COUNT_ENDLESS
+
+    monkeypatch.setattr(email_service, 'ONE_TIME_CODE_HOUR_COUNT_MAX', count_max)
+
+    failure = _caught(world, monkeypatch, _sequential)
+
+    assert failure.seed < SEEDS_TRIED_MAX
+    assert 'email change' in str(failure)
+
+
+def test_simulation_catches_an_email_change_that_keeps_the_old_sign_in_codes(
+    monkeypatch: pytest.MonkeyPatch,
+    world: RemiWorld,
+) -> None:
+    change_finish_keeping_codes = partialmethod(
+        _change_finish_keeping_codes,
+        change_finish=AccountEmailService.change_finish,
+        monkeypatch=monkeypatch,
+    )
+
+    monkeypatch.setattr(AccountEmailService, 'change_finish', change_finish_keeping_codes)
+
+    failure = _caught(world, monkeypatch, _sequential)
+    message = str(failure)
+
+    assert failure.seed < SEEDS_TRIED_MAX
+    assert 'accounts drifted from the model' in message or 'sign-in finish' in message

@@ -1,0 +1,8 @@
+{% autoescape off %}Your remi email was changed.
+
+Sign-in codes for your remi account now go to the new address, and codes sent here no longer work.
+
+If you did not change it, write to info@stratusadv.com right away.
+
+remi is made by Stratus Advanced Technologies: https://stratusadv.com
+This email was sent because the remi account that used this address changed its email.{% endautoescape %}

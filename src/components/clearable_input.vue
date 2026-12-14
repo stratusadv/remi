@@ -11,6 +11,7 @@ interface ClearableInputEmits {
 
 interface ClearableInputProps {
     autocomplete?: string
+    id?: string | undefined
     placeholder?: string
     spellcheck?: 'false' | 'true'
     type?: string
@@ -39,6 +40,7 @@ function clear(): void {
 <template>
     <span class="clearable">
         <input
+            :id="properties.id"
             ref="input"
             v-model="model"
             v-bind="$attrs"

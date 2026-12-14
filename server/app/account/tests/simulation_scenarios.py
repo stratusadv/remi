@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 CHECKPOINT_EVERY = 5
 CONCURRENT_STEP_COUNT = 40
-FAULTS_DATABASE = Faults(database_rate=0.03)
+FAULTS_DATABASE = Faults(database_after_transaction_rate=0.15, database_rate=0.03)
 FAULTS_SERVICES = Faults(network_rate=0.15, sendgrid_rate=0.25, stripe_rate=0.2)
 NIGHTLY_SECONDS = 86_400
 START = datetime(2026, 11, 16, 8, 0, tzinfo=ZoneInfo('America/Edmonton'))

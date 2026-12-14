@@ -8,10 +8,12 @@ from app.api.auth import AccountRequest
 from app.api.v1.account.schemas import (
     AccountActionSchema,
     AccountChargeSchema,
-    AccountCreatedSchema,
     AccountCreateSchema,
+    AccountEmailChangeFinishSchema,
+    AccountEmailChangeSchema,
     AccountPromoSchema,
     AccountSchema,
+    AccountSignedInSchema,
     CheckoutFinishedSchema,
     CheckoutFinishSchema,
     CheckoutSchema,
@@ -19,8 +21,11 @@ from app.api.v1.account.schemas import (
     QuestionFinishedSchema,
     QuestionFinishSchema,
     QuestionStartedSchema,
+    SignInFinishSchema,
+    SignInStartSchema,
 )
 from app.core.exceptions import RequestInvalidError
+from app.core.throttles import AddressRateThrottle
 from app.funnel.metric import (
     METRIC_ACTIONS_REPORTED,
     MetricAction,
@@ -31,11 +36,12 @@ from app.funnel.metric import (
 ACTION_UNKNOWN_MESSAGE = 'That is not an action remi counts.'
 STATUS_CREATED = 201
 STATUS_NO_CONTENT = 204
+THROTTLE_RATE_SIGN_IN = '30/m'
 
 router = Router(tags=['account'])
 
 
-@router.post('/', auth=None, response={STATUS_CREATED: AccountCreatedSchema})
+@router.post('/', auth=None, response={STATUS_CREATED: AccountSignedInSchema})
 def account_create(request: HttpRequest, payload: AccountCreateSchema) -> Status:
     if not isinstance(payload, AccountCreateSchema):
         message = f'payload must be an AccountCreateSchema: {type(payload).__name__}'
@@ -118,6 +124,29 @@ def account_checkout_finish(
     return {'account': request.auth, 'paid': paid}
 
 
+@router.post('/email/', response={STATUS_NO_CONTENT: None})
+def account_email_change(request: AccountRequest, payload: AccountEmailChangeSchema) -> Status:
+    if not isinstance(payload, AccountEmailChangeSchema):
+        message = f'payload must be an AccountEmailChangeSchema: {type(payload).__name__}'
+        raise TypeError(message)
+
+    request.auth.services.email.change_send(email=payload.email)
+
+    return Status(STATUS_NO_CONTENT, None)
+
+
+@router.post('/email/finish/', response=AccountSchema)
+def account_email_change_finish(
+    request: AccountRequest,
+    payload: AccountEmailChangeFinishSchema,
+) -> Account:
+    if not isinstance(payload, AccountEmailChangeFinishSchema):
+        message = f'payload must be an AccountEmailChangeFinishSchema: {type(payload).__name__}'
+        raise TypeError(message)
+
+    return request.auth.services.email.change_finish(code=payload.code, email=payload.email)
+
+
 @router.post('/promo/', response=AccountSchema)
 def account_promo(request: AccountRequest, payload: AccountPromoSchema) -> Account:
     if not isinstance(payload, AccountPromoSchema):
@@ -154,3 +183,39 @@ def account_question_finish(
     )
 
     return {'question_id': question.pk, 'tokens': question.tokens}
+
+
+@router.post(
+    '/sign-in/',
+    auth=None,
+    response={STATUS_NO_CONTENT: None},
+    throttle=AddressRateThrottle(THROTTLE_RATE_SIGN_IN, scope='sign_in'),
+)
+def account_sign_in(request: HttpRequest, payload: SignInStartSchema) -> Status:
+    if not isinstance(payload, SignInStartSchema):
+        message = f'payload must be a SignInStartSchema: {type(payload).__name__}'
+        raise TypeError(message)
+
+    _ = request
+
+    Account.services.sign_in.code_send(email=payload.email)
+
+    return Status(STATUS_NO_CONTENT, None)
+
+
+@router.post(
+    '/sign-in/finish/',
+    auth=None,
+    response=AccountSignedInSchema,
+    throttle=AddressRateThrottle(THROTTLE_RATE_SIGN_IN, scope='sign_in'),
+)
+def account_sign_in_finish(request: HttpRequest, payload: SignInFinishSchema) -> dict[str, object]:
+    if not isinstance(payload, SignInFinishSchema):
+        message = f'payload must be a SignInFinishSchema: {type(payload).__name__}'
+        raise TypeError(message)
+
+    _ = request
+
+    account, token = Account.services.sign_in.code_finish(code=payload.code, email=payload.email)
+
+    return {'account': account, 'token': token}

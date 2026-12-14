@@ -113,7 +113,7 @@ def test_account_create_without_a_promo_starts_empty_and_reports_the_offers(
         'publishable_key': STRIPE_PUBLISHABLE_KEY,
     }
 
-    assert Account.objects.get().token_hash == token_hash
+    assert Account.objects.get().tokens.get().token_hash == token_hash
 
 
 def test_account_detail_refuses_a_request_without_a_valid_token(client: Client) -> None:

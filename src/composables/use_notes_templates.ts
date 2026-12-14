@@ -3,11 +3,11 @@ import { action_report } from '../lib/actions'
 import { assert } from '../lib/assert'
 import { error_shown } from '../lib/errors'
 import { ipc } from '../lib/ipc'
+import { TEMPLATE_COUNT_MAX } from '../lib/notes_templates'
 import { MESSAGE_ENDPOINT_MISSING, use_endpoints } from './use_endpoints'
 import type { Instruction, NotesTemplate, TemplateID } from '../types'
 
 
-const TEMPLATE_COUNT_MAX = 256
 const templates = ref<NotesTemplate[]>([])
 const error_message = ref<string | null>(null)
 const api = Object.freeze({ templates, error_message, refresh, save, remove, generate })

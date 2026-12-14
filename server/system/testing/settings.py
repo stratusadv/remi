@@ -21,7 +21,7 @@ DATABASES = {
         'NAME': environment_text(EnvironmentVariable.DATABASE_NAME) or 'remi',
         'OPTIONS': DATABASE_OPTIONS,
         'PASSWORD': environment_text(EnvironmentVariable.DATABASE_PASSWORD) or 'remi',
-        'PORT': environment_text(EnvironmentVariable.DATABASE_PORT) or '55432',
+        'PORT': environment_text(EnvironmentVariable.DATABASE_PORT) or '15432',
         'USER': environment_text(EnvironmentVariable.DATABASE_USER) or 'remi',
     },
 }

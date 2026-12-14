@@ -1,5 +1,12 @@
 use crate::blocking;
-use crate::contract::{CheckoutSessionID, PromoCode, SignInCode, TextRaw};
+use crate::contract::{
+    CheckoutSessionID,
+    EmailAddress,
+    OneTimeCode,
+    PromoCode,
+    SignInCode,
+    TextRaw,
+};
 use crate::error::{AppError, AppResult};
 use crate::http::{
     ClientCell,
@@ -26,6 +33,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
 use tauri::WebviewWindow;
+use tauri::ipc::Invoke;
 
 const ACCOUNT_HOST_BUILTIN: Option<&str> = option_env!("REMI_ACCOUNT_HOST");
 const CHARGE_SECONDS_MAX: u64 = 21_600;
@@ -34,6 +42,7 @@ const CHECKOUT_KEY_PREFIXES: [&str; 2] = ["pk_live_", "pk_test_"];
 const CHECKOUT_SECRET_SEPARATOR: &str = "_secret_";
 const CHECKOUT_SESSION_ID_PREFIX: &str = "cs_";
 const CHECKOUT_TEXT_CHARS_MAX: u32 = 2048;
+pub(crate) const COMMAND_PREFIX: &str = "account_";
 const CONNECT_TIMEOUT_SECONDS: u64 = 10;
 
 const HTTP_TIMEOUTS: ClientTimeouts = ClientTimeouts {
@@ -47,9 +56,13 @@ const LABEL_ACTION: &str = "action report";
 const LABEL_CHARGE: &str = "transcription charge";
 const LABEL_CHECKOUT: &str = "checkout";
 const LABEL_CHECKOUT_FINISH: &str = "checkout confirmation";
+const LABEL_EMAIL_CHANGE: &str = "email change code";
+const LABEL_EMAIL_CHANGE_FINISH: &str = "email change";
 const LABEL_PROMO: &str = "promo code";
 const LABEL_QUESTION: &str = "question";
 const LABEL_QUESTION_FINISH: &str = "question tokens";
+const LABEL_SIGN_IN_EMAIL: &str = "one-time code email";
+const LABEL_SIGN_IN_FINISH: &str = "one-time code sign-in";
 const LABEL_SIGN_UP: &str = "account sign-up";
 const MESSAGE_CHECKOUT_HOURS: &str = "Choose from 1 to 1000 hours.";
 const MESSAGE_CHECKOUT_MALFORMED: &str = "the account server sent a checkout remi cannot open";
@@ -64,10 +77,14 @@ const PATH_ACTION: &str = "/api/v1/account/action/";
 const PATH_CHARGE: &str = "/api/v1/account/charge/";
 const PATH_CHECKOUT: &str = "/api/v1/account/checkout/";
 const PATH_CHECKOUT_FINISH: &str = "/api/v1/account/checkout/finish/";
+const PATH_EMAIL_CHANGE: &str = "/api/v1/account/email/";
+const PATH_EMAIL_CHANGE_FINISH: &str = "/api/v1/account/email/finish/";
 const PATH_GATEWAY: &str = "/api/v1/ai";
 const PATH_PROMO: &str = "/api/v1/account/promo/";
 const PATH_QUESTION: &str = "/api/v1/account/question/";
 const PATH_QUESTION_FINISH: &str = "/api/v1/account/question/finish/";
+const PATH_SIGN_IN: &str = "/api/v1/account/sign-in/";
+const PATH_SIGN_IN_FINISH: &str = "/api/v1/account/sign-in/finish/";
 const QUESTION_NOTICE_CHARS_MAX: u32 = 2048;
 pub(crate) const QUESTION_TOKENS_MAX: u32 = 1_000_000;
 const REQUEST_TIMEOUT_SECONDS: u64 = 30;
@@ -110,7 +127,7 @@ pub(crate) enum AccountAction {
 }
 
 #[derive(Debug, Deserialize)]
-struct AccountCreated {
+struct AccountSignedIn {
     account: Account,
     token: String,
 }
@@ -176,14 +193,25 @@ struct CheckoutStartRequest {
     hours: NonZeroU32,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(try_from = "TextRaw")]
-struct PublishableKey(String);
+#[derive(Clone, Copy, Debug, Serialize)]
+struct EmailRequest<'request> {
+    email: &'request str,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct OneTimeCodeRequest<'request> {
+    code: &'request str,
+    email: &'request str,
+}
 
 #[derive(Clone, Copy, Debug, Serialize)]
 struct PromoRequest<'code> {
     code: &'code str,
 }
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(try_from = "TextRaw")]
+struct PublishableKey(String);
 
 #[derive(Debug)]
 pub(crate) struct QuestionAccount<'host> {
@@ -334,21 +362,31 @@ pub(crate) async fn account_code_get() -> AppResult<Option<String>> {
 pub(crate) async fn account_create(sign_up: AccountSignUp) -> AppResult<Account> {
     let host = host_required()?;
     let call = Call { host, label: LABEL_SIGN_UP, path: PATH_ACCOUNT, token: None };
-    let created: AccountCreated = call_post(&call, &sign_up).await?;
+    let signed_in: AccountSignedIn = call_post(&call, &sign_up).await?;
 
-    if !token_is_valid(&created.token) {
-        return Err(AppError::Internal(format!(
-            "the account server sent a malformed token of {} characters",
-            created.token.len(),
-        )));
-    }
+    signed_in_save(host, &signed_in).await
+}
 
-    let token = created.token;
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn account_email_change(email: EmailAddress) -> AppResult<()> {
+    let host = host_required()?;
+    let token = token_required(host).await?;
+    let session = Session { host, token: &token };
 
-    blocking::run(move || token_save(&Session { host, token: &token })).await?;
-    vector::worker_wake();
+    email_change_send(&session, &EmailRequest { email: &email }).await
+}
 
-    Ok(created.account)
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn account_email_change_finish(
+    email: EmailAddress,
+    code: OneTimeCode,
+) -> AppResult<Account> {
+    let host = host_required()?;
+    let token = token_required(host).await?;
+    let session = Session { host, token: &token };
+    let request = OneTimeCodeRequest { code: &code, email: &email };
+
+    email_change_finish(&session, &request).await
 }
 
 #[tauri::command]
@@ -393,6 +431,25 @@ pub(crate) async fn account_sign_in(code: SignInCode) -> AppResult<Account> {
     vector::worker_wake();
 
     Ok(account)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn account_sign_in_email(email: EmailAddress) -> AppResult<()> {
+    let host = host_required()?;
+
+    sign_in_email_send(host, &EmailRequest { email: &email }).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub(crate) async fn account_sign_in_email_finish(
+    email: EmailAddress,
+    code: OneTimeCode,
+) -> AppResult<Account> {
+    let host = host_required()?;
+    let request = OneTimeCodeRequest { code: &code, email: &email };
+    let signed_in = sign_in_email_finish(host, &request).await?;
+
+    signed_in_save(host, &signed_in).await
 }
 
 #[tauri::command]
@@ -441,6 +498,24 @@ pub(crate) fn gateway_token_load() -> AppResult<Option<String>> {
     assert!(token.as_deref().is_none_or(token_is_valid));
 
     Ok(token)
+}
+
+pub(crate) fn invoke_handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        account_action_report,
+        account_checkout_finish,
+        account_checkout_start,
+        account_code_get,
+        account_create,
+        account_email_change,
+        account_email_change_finish,
+        account_get,
+        account_promo_redeem,
+        account_sign_in,
+        account_sign_in_email,
+        account_sign_in_email_finish,
+        account_status,
+    ]
 }
 
 pub(crate) async fn question_account() -> AppResult<Option<QuestionAccount<'static>>> {
@@ -681,6 +756,35 @@ async fn connection_warm_account() {
     }
 }
 
+async fn email_change_finish(
+    session: &Session<'_>,
+    request: &OneTimeCodeRequest<'_>,
+) -> AppResult<Account> {
+    let call = Call {
+        host: session.host,
+        label: LABEL_EMAIL_CHANGE_FINISH,
+        path: PATH_EMAIL_CHANGE_FINISH,
+        token: Some(session.token),
+    };
+
+    call_post(&call, request).await
+}
+
+async fn email_change_send(session: &Session<'_>, request: &EmailRequest<'_>) -> AppResult<()> {
+    let call = Call {
+        host: session.host,
+        label: LABEL_EMAIL_CHANGE,
+        path: PATH_EMAIL_CHANGE,
+        token: Some(session.token),
+    };
+
+    let response = call_send(&call, request).await?;
+
+    assert!(response.status().is_success());
+
+    Ok(())
+}
+
 fn host_builtin() -> Option<&'static str> {
     host_clean(ACCOUNT_HOST_BUILTIN)
 }
@@ -733,6 +837,40 @@ async fn reply_ensure_ok(response: reqwest::Response, label: &str) -> AppResult<
     });
 
     Err(AppError::Service(message))
+}
+
+async fn sign_in_email_finish(
+    host: &str,
+    request: &OneTimeCodeRequest<'_>,
+) -> AppResult<AccountSignedIn> {
+    let call = Call { host, label: LABEL_SIGN_IN_FINISH, path: PATH_SIGN_IN_FINISH, token: None };
+
+    call_post(&call, request).await
+}
+
+async fn sign_in_email_send(host: &str, request: &EmailRequest<'_>) -> AppResult<()> {
+    let call = Call { host, label: LABEL_SIGN_IN_EMAIL, path: PATH_SIGN_IN, token: None };
+    let response = call_send(&call, request).await?;
+
+    assert!(response.status().is_success());
+
+    Ok(())
+}
+
+async fn signed_in_save(host: &'static str, signed_in: &AccountSignedIn) -> AppResult<Account> {
+    if !token_is_valid(&signed_in.token) {
+        return Err(AppError::Internal(format!(
+            "the account server sent a malformed token of {} characters",
+            signed_in.token.len(),
+        )));
+    }
+
+    let token = signed_in.token.clone();
+
+    blocking::run(move || token_save(&Session { host, token: &token })).await?;
+    vector::worker_wake();
+
+    Ok(signed_in.account.clone())
 }
 
 fn status_load() -> AppResult<AccountStatus> {
@@ -874,9 +1012,38 @@ mod tests {
         r#"this server yet.", "type": "billing_error"}}"#,
     );
 
+    const MESSAGE_CODE_EXPIRED: &str = "That one-time code expired. Email yourself a new one.";
+
+    const MESSAGE_CODE_LIMIT: &str =
+        "5 one-time codes were requested for this email in the last hour. Try again later.";
+
+    const MESSAGE_EMAIL_TAKEN: &str = "Another account already uses this email.";
+    const MESSAGE_EMAIL_UNKNOWN: &str = "No remi account uses this email.";
+
     const MESSAGE_INACTIVE: &str = concat!(
         "Ask answers questions for 30 days after each recording remi processes. ",
         "Process a recording to keep asking.",
+    );
+
+    const REPLY_CODE_EXPIRED: &str = concat!(
+        r#"{"error": {"code": "request_invalid", "message": "That one-time code expired. "#,
+        r#"Email yourself a new one.", "type": "billing_error"}}"#,
+    );
+
+    const REPLY_CODE_LIMIT: &str = concat!(
+        r#"{"error": {"code": "one_time_code_limit", "message": "5 one-time codes were "#,
+        r#"requested for this email in the last hour. Try again later.", "#,
+        r#""type": "billing_error"}}"#,
+    );
+
+    const REPLY_EMAIL_TAKEN: &str = concat!(
+        r#"{"error": {"code": "request_invalid", "message": "Another account already uses "#,
+        r#"this email.", "type": "billing_error"}}"#,
+    );
+
+    const REPLY_EMAIL_UNKNOWN: &str = concat!(
+        r#"{"error": {"code": "request_invalid", "message": "No remi account uses this "#,
+        r#"email.", "type": "billing_error"}}"#,
     );
 
     const REPLY_INACTIVE: &str = concat!(
@@ -1164,7 +1331,7 @@ mod tests {
         };
 
         let call = Call { host: &host, label: LABEL_SIGN_UP, path: PATH_ACCOUNT, token: None };
-        let reply: AccountCreated = call_post(&call, &sign_up).await.unwrap();
+        let reply: AccountSignedIn = call_post(&call, &sign_up).await.unwrap();
         let requests = serving.await.unwrap();
         let (head, sent) = request_parts(&requests[0]);
 
@@ -1176,6 +1343,128 @@ mod tests {
         assert_eq!(sent["name"], "Avery");
         assert_eq!(sent["promo_code"], "wib2026");
         assert_eq!(sent["region"], "CA-AB");
+    }
+
+    #[tokio::test]
+    async fn an_emailed_code_is_asked_for_once_per_press_and_a_refusal_reads_its_reason() {
+        let replies = vec![
+            (204, String::new()),
+            (429, REPLY_CODE_LIMIT.to_owned()),
+            (400, REPLY_EMAIL_UNKNOWN.to_owned()),
+        ];
+
+        let (host, serving) = service_replying(replies).await;
+        let request = EmailRequest { email: "avery@example.com" };
+
+        sign_in_email_send(&host, &request).await.unwrap();
+
+        let limited = sign_in_email_send(&host, &request).await.unwrap_err().to_string();
+        let limited_reason = format!("{MESSAGE_CODE_LIMIT} (one_time_code_limit)");
+
+        assert_eq!(limited, format!("api error: 429 one-time code email: {limited_reason}"));
+
+        let unknown = sign_in_email_send(&host, &request).await.unwrap_err().to_string();
+
+        assert_eq!(unknown, format!("api error: {MESSAGE_EMAIL_UNKNOWN}"));
+
+        let requests = serving.await.unwrap();
+        let (head, sent) = request_parts(&requests[0]);
+
+        assert_eq!(requests.len(), 3);
+        assert!(head.starts_with("POST /api/v1/account/sign-in/ HTTP/1.1\r\n"));
+        assert!(!head.to_ascii_lowercase().contains("authorization:"));
+        assert_eq!(sent, serde_json::json!({"email": "avery@example.com"}));
+    }
+
+    #[tokio::test]
+    async fn an_emailed_code_signs_in_with_the_token_sent_back_and_an_expired_one_does_not() {
+        let _root = root_scoped();
+        let signed_in = format!(r#"{{"account": {ACCOUNT_REPLY}, "token": "{TOKEN}"}}"#);
+        let replies = vec![(400, REPLY_CODE_EXPIRED.to_owned()), (200, signed_in)];
+        let (host, serving) = service_replying(replies).await;
+        let request = OneTimeCodeRequest { code: "ABCD-EFGH-JKMN", email: "avery@example.com" };
+        let expired = sign_in_email_finish(&host, &request).await.unwrap_err().to_string();
+
+        assert_eq!(expired, format!("api error: {MESSAGE_CODE_EXPIRED}"));
+        assert!(token_load(HOST).unwrap().is_none());
+
+        let reply = sign_in_email_finish(&host, &request).await.unwrap();
+        let account = signed_in_save(HOST, &reply).await.unwrap();
+        let requests = serving.await.unwrap();
+        let (head, sent) = request_parts(&requests[1]);
+
+        assert_eq!(requests.len(), 2);
+        assert!(head.starts_with("POST /api/v1/account/sign-in/finish/ HTTP/1.1\r\n"));
+        assert!(!head.to_ascii_lowercase().contains("authorization:"));
+        assert_eq!(sent.as_object().map(serde_json::Map::len), Some(2));
+        assert_eq!(sent["code"], "ABCD-EFGH-JKMN");
+        assert_eq!(sent["email"], "avery@example.com");
+        assert_eq!(account.email, "avery@example.com");
+        assert_eq!(token_load(HOST).unwrap().as_deref(), Some(TOKEN));
+    }
+
+    #[tokio::test]
+    async fn an_email_change_code_is_asked_for_with_the_token_and_a_refusal_reads_its_reason() {
+        let replies = vec![(204, String::new()), (400, REPLY_EMAIL_TAKEN.to_owned())];
+        let (host, serving) = service_replying(replies).await;
+        let session = Session { host: &host, token: TOKEN };
+        let request = EmailRequest { email: "riley@example.com" };
+
+        email_change_send(&session, &request).await.unwrap();
+
+        let taken = email_change_send(&session, &request).await.unwrap_err().to_string();
+        let requests = serving.await.unwrap();
+        let (head, sent) = request_parts(&requests[0]);
+        let header = format!("authorization: bearer {}", TOKEN.to_ascii_lowercase());
+
+        assert_eq!(requests.len(), 2);
+        assert!(head.starts_with("POST /api/v1/account/email/ HTTP/1.1\r\n"));
+        assert!(head.to_ascii_lowercase().contains(&header));
+        assert_eq!(sent, serde_json::json!({"email": "riley@example.com"}));
+        assert_eq!(taken, format!("api error: {MESSAGE_EMAIL_TAKEN}"));
+    }
+
+    #[tokio::test]
+    async fn an_email_change_finishes_with_its_code_and_keeps_this_computer_signed_in() {
+        let _root = root_scoped();
+        let moved = ACCOUNT_REPLY.replace("avery@example.com", "riley@example.com");
+        let replies = vec![(400, REPLY_CODE_EXPIRED.to_owned()), (200, moved)];
+        let (host, serving) = service_replying(replies).await;
+        let session = Session { host: &host, token: TOKEN };
+        let request = OneTimeCodeRequest { code: "abcd-efgh-jkmn", email: "riley@example.com" };
+
+        token_save(&SESSION).unwrap();
+
+        let expired = email_change_finish(&session, &request).await.unwrap_err().to_string();
+        let account = email_change_finish(&session, &request).await.unwrap();
+        let requests = serving.await.unwrap();
+        let (head, sent) = request_parts(&requests[1]);
+        let header = format!("authorization: bearer {}", TOKEN.to_ascii_lowercase());
+
+        assert_eq!(expired, format!("api error: {MESSAGE_CODE_EXPIRED}"));
+        assert_eq!(requests.len(), 2);
+        assert!(head.starts_with("POST /api/v1/account/email/finish/ HTTP/1.1\r\n"));
+        assert!(head.to_ascii_lowercase().contains(&header));
+        assert_eq!(sent.as_object().map(serde_json::Map::len), Some(2));
+        assert_eq!(sent["code"], "abcd-efgh-jkmn");
+        assert_eq!(sent["email"], "riley@example.com");
+        assert_eq!(account.email, "riley@example.com");
+        assert_eq!(token_load(HOST).unwrap().as_deref(), Some(TOKEN));
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_reply_with_a_malformed_token_keeps_the_copy_signed_out() {
+        let _root = root_scoped();
+        let reply = format!(r#"{{"account": {ACCOUNT_REPLY}, "token": "two words"}}"#);
+        let signed_in: AccountSignedIn = serde_json::from_str(&reply).unwrap();
+        let error = signed_in_save(HOST, &signed_in).await.unwrap_err().to_string();
+
+        assert_eq!(
+            error,
+            "internal error: the account server sent a malformed token of 9 characters",
+        );
+
+        assert!(token_load(HOST).unwrap().is_none());
     }
 
     #[tokio::test]
@@ -1447,15 +1736,20 @@ mod live {
     use tokio::task::JoinHandle;
 
     const CHARGE_SECONDS: u64 = 1800;
+    const EMAIL_CHANGE_SUBJECT: &str = "Confirm your new remi email";
+    const EMAIL_CHANGED_SUBJECT: &str = "Your remi email was changed";
     const ENVIRONMENT_FAKES_URL: &str = "REMI_WORLD_FAKES_URL";
     const ENVIRONMENT_REMI_URL: &str = "REMI_WORLD_REMI_URL";
     const FRIEND_SECONDS: i64 = 5 * 3600;
     const HEADER_END: &[u8] = b"\r\n\r\n";
+    const MESSAGE_CODE_INVALID: &str = "api error: That one-time code is not valid.";
+    const MESSAGE_EMAIL_UNKNOWN: &str = "api error: No remi account uses this email.";
     const MESSAGE_PROMO_REPEATED: &str =
         "api error: That promo code was already redeemed with this email address.";
     const MESSAGE_PROMO_UNKNOWN: &str = "api error: That promo code is not valid.";
     const MESSAGE_QUESTION_UNKNOWN: &str =
         "api error: That question is not one this account asked.";
+    const ONE_TIME_CODE_SUBJECT: &str = "Your remi one-time code";
     const PACK_HOURS: u32 = 10;
     const PACK_SECONDS: i64 = 36_000;
     const PROXY_READS_MAX: u32 = 4096;
@@ -1473,6 +1767,12 @@ mod live {
         "api error: This recording needs 6 hours of transcription and the account has 4.5 hours ",
         "left. Buy more hours to transcribe it.",
     );
+
+    #[derive(Clone, Copy, Debug)]
+    struct Mail<'mail> {
+        address: &'mail str,
+        subject: &'mail str,
+    }
 
     fn world_url(name: &str) -> String {
         let url = std::env::var(name)
@@ -1520,7 +1820,7 @@ mod live {
 
     async fn sign_up(host: &str, form: &AccountSignUp) -> (Account, String) {
         let call = Call { host, label: LABEL_SIGN_UP, path: PATH_ACCOUNT, token: None };
-        let created: AccountCreated = call_post(&call, form).await.unwrap();
+        let created: AccountSignedIn = call_post(&call, form).await.unwrap();
 
         assert!(token_is_valid(&created.token));
         assert_eq!(created.account.email, form.email);
@@ -1555,6 +1855,58 @@ mod live {
         assert_eq!(reply["webhook_status"], 200_u16);
     }
 
+    async fn message_emailed(mail: Mail<'_>) -> serde_json::Value {
+        assert!(mail.address.contains('@'));
+        assert_ne!(mail.subject, "");
+
+        let Mail { address, subject } = mail;
+        let fakes = world_url(ENVIRONMENT_FAKES_URL);
+        let client = client_get(&HTTP_CLIENT).unwrap();
+        let url = format!("{fakes}/control/state");
+        let response = client.get(url).send().await.unwrap();
+
+        assert!(response.status().is_success());
+
+        let state: serde_json::Value = response.json().await.unwrap();
+        let recipients = serde_json::json!([address]);
+
+        let messages: Vec<&serde_json::Value> = state["sendgrid_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["subject"] == subject)
+            .filter(|message| message["to"] == recipients)
+            .collect();
+
+        assert_eq!(messages.len(), 1, "{subject} to {address}");
+
+        messages[0].clone()
+    }
+
+    async fn one_time_code_emailed(mail: Mail<'_>) -> String {
+        assert!(mail.address.contains('@'));
+        assert_ne!(mail.subject, "");
+
+        let message = message_emailed(mail).await;
+        let text = message["text"].as_str().unwrap();
+        let codes: Vec<&str> =
+            text.split_whitespace().filter(|word| one_time_code_shaped(word)).collect();
+
+        assert_eq!(codes.len(), 1, "{text}");
+
+        codes[0].to_owned()
+    }
+
+    fn one_time_code_shaped(word: &str) -> bool {
+        let groups: Vec<&str> = word.split('-').collect();
+
+        groups.len() == 3
+            && groups.iter().all(|group| {
+                group.len() == 4
+                    && group.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+            })
+    }
+
     fn live_runtime() -> &'static tokio::runtime::Runtime {
         static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
             tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()
@@ -1583,6 +1935,92 @@ mod live {
             assert_eq!(fetched.checkout_hours_max, CHECKOUT_HOURS_MAX);
             assert_eq!(fetched.price_currency, "cad");
             assert_eq!(fetched.price_hour_cents, 100);
+        });
+    }
+
+    #[test]
+    #[ignore = "live: runs against the world that just test-world starts"]
+    fn live_an_emailed_code_signs_in_once_and_leaves_the_first_computer_signed_in() {
+        live_runtime().block_on(async {
+            let host = world_url(ENVIRONMENT_REMI_URL);
+            let form = sign_up_form("");
+            let (_account, token_first) = sign_up(&host, &form).await;
+            let stranger = email_unique("stranger");
+            let send_stranger = EmailRequest { email: &stranger };
+            let send = EmailRequest { email: &form.email };
+            let unknown = sign_in_email_send(&host, &send_stranger).await.unwrap_err();
+
+            sign_in_email_send(&host, &send).await.unwrap();
+
+            let mail = Mail { address: &form.email, subject: ONE_TIME_CODE_SUBJECT };
+            let code = one_time_code_emailed(mail).await.to_lowercase();
+            let finish = OneTimeCodeRequest { code: &code, email: &form.email };
+            let signed_in = sign_in_email_finish(&host, &finish).await.unwrap();
+            let reused = sign_in_email_finish(&host, &finish).await.unwrap_err();
+
+            assert_eq!(unknown.to_string(), MESSAGE_EMAIL_UNKNOWN);
+            assert!(token_is_valid(&signed_in.token));
+            assert_ne!(signed_in.token, token_first);
+            assert_eq!(signed_in.account.email, form.email);
+            assert_eq!(reused.to_string(), MESSAGE_CODE_INVALID);
+
+            let session_first = Session { host: &host, token: &token_first };
+            let session_second = Session { host: &host, token: &signed_in.token };
+            let fetched_first = account_fetch(&session_first).await.unwrap().unwrap();
+            let fetched_second = account_fetch(&session_second).await.unwrap().unwrap();
+
+            assert_eq!(fetched_first.email, form.email);
+            assert_eq!(fetched_second.email, form.email);
+        });
+    }
+
+    #[test]
+    #[ignore = "live: runs against the world that just test-world starts"]
+    fn live_an_email_change_moves_sign_in_to_the_new_address_and_tells_the_old_one() {
+        live_runtime().block_on(async {
+            let host = world_url(ENVIRONMENT_REMI_URL);
+            let form = sign_up_form("");
+            let (_account, token) = sign_up(&host, &form).await;
+            let session = Session { host: &host, token: &token };
+            let email_new = email_unique("moved");
+            let send_change = EmailRequest { email: &email_new };
+
+            email_change_send(&session, &send_change).await.unwrap();
+
+            let mail_change = Mail { address: &email_new, subject: EMAIL_CHANGE_SUBJECT };
+            let code_change = one_time_code_emailed(mail_change).await;
+            let finish_change = OneTimeCodeRequest { code: &code_change, email: &email_new };
+            let moved = email_change_finish(&session, &finish_change).await.unwrap();
+            let reused = email_change_finish(&session, &finish_change).await.unwrap_err();
+            let fetched = account_fetch(&session).await.unwrap().unwrap();
+
+            assert_eq!(moved.email, email_new);
+            assert_eq!(reused.to_string(), MESSAGE_CODE_INVALID);
+            assert_eq!(fetched.email, email_new);
+
+            let mail_notice = Mail { address: &form.email, subject: EMAIL_CHANGED_SUBJECT };
+            let notice = message_emailed(mail_notice).await;
+            let notice_text = notice["text"].as_str().unwrap();
+            let notice_html = notice["html"].as_str().unwrap();
+
+            assert!(!notice_text.contains(&email_new), "{notice_text}");
+            assert!(!notice_html.contains(&email_new), "{notice_html}");
+            assert!(!notice_text.split_whitespace().any(one_time_code_shaped), "{notice_text}");
+
+            let send_old = EmailRequest { email: &form.email };
+            let sign_in_old = sign_in_email_send(&host, &send_old).await.unwrap_err();
+
+            assert_eq!(sign_in_old.to_string(), MESSAGE_EMAIL_UNKNOWN);
+
+            sign_in_email_send(&host, &send_change).await.unwrap();
+
+            let mail_sign_in = Mail { address: &email_new, subject: ONE_TIME_CODE_SUBJECT };
+            let code_sign_in = one_time_code_emailed(mail_sign_in).await;
+            let finish_sign_in = OneTimeCodeRequest { code: &code_sign_in, email: &email_new };
+            let signed_in = sign_in_email_finish(&host, &finish_sign_in).await.unwrap();
+
+            assert_ne!(signed_in.token, token);
+            assert_eq!(signed_in.account.email, email_new);
         });
     }
 
